@@ -1,0 +1,21 @@
+﻿require('dotenv').config();
+const {Client}=require('pg');
+(async()=>{
+ const c=new Client({host:process.env.DB_HOST,port:+process.env.DB_PORT,user:process.env.DB_USERNAME,password:process.env.DB_PASSWORD,database:process.env.DB_DATABASE,ssl:process.env.DB_SSL==='true'?{rejectUnauthorized:false}:false});
+ await c.connect();
+ const q=async(label,sql)=>{try{const r=await c.query(sql);console.log('\n### '+label);console.log(JSON.stringify(r.rows,null,2))}catch(e){console.log('\n### '+label+' ERROR '+e.message)}};
+ await q('migrations',`select * from migrations order by id`);
+ await q('configuration',`select * from core.configuration`);
+ await q('associations',`select id, code, legal_name, display_name, currency, timezone, status from core.associations`);
+ await q('member statuses',`select status, count(*) from core.members group by status order by 1`);
+ await q('savings account types',`select account_type, status, count(*) from savings.member_savings_accounts group by 1,2 order by 1,2`);
+ await q('credit products',`select * from credit.credit_products order by created_at`);
+ await q('credit policy versions',`select pv.id,p.code,p.name,pv.version,pv.min_amount,pv.max_amount,pv.min_term_months,pv.max_term_months,pv.annual_rate,pv.active,pv.effective_from from credit.credit_policy_versions pv join credit.credit_policies p on p.id=pv.policy_id order by p.code,pv.version`);
+ await q('application status counts',`select status,count(*) from credit.loan_applications group by 1 order by 1`);
+ await q('loans counts',`select status,count(*),coalesce(sum(outstanding_principal),0) from credit.loans group by 1 order by 1`);
+ await q('roles',`select r.code, count(rp.permission_id) perms from auth.roles r left join auth.role_permissions rp on rp.role_id=r.id group by 1 order by 1`);
+ await q('permissions',`select code from auth.permissions order by 1`);
+ await q('fines',`select status,count(*) from governance.fines group by 1 order by 1`);
+ await q('meetings',`select status,count(*) from governance.meetings group by 1 order by 1`);
+ await c.end();
+})().catch(e=>{console.error(e);process.exit(1)});

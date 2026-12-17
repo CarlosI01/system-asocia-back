@@ -1,0 +1,55 @@
+{
+  "name": "asocia-backend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "API REST de ASOCIA construida con Node.js, TypeScript, Express y TypeORM",
+  "main": "dist/main.js",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "seed": "tsx src/scripts/seed.ts",
+    "seed:demo": "tsx src/scripts/seed-demo.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "migration:run": "typeorm-ts-node-commonjs -d src/config/database.cli.ts migration:run",
+    "migration:revert": "typeorm-ts-node-commonjs -d src/config/database.cli.ts migration:revert",
+    "migration:show": "typeorm-ts-node-commonjs -d src/config/database.cli.ts migration:show",
+    "migration:generate": "typeorm-ts-node-commonjs -d src/config/database.cli.ts migration:generate src/migrations/GenerateMigration",
+    "migration:create": "typeorm migration:create src/migrations/ManualMigration",
+    "test:portal-e2e": "node scripts/portal-e2e.cjs",
+    "test:accounts-profit": "node scripts/e2e-accounts-profit.cjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.4.1",
+    "helmet": "^8.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "multer": "^2.5.0",
+    "pg": "^8.13.1",
+    "pino": "^9.5.0",
+    "reflect-metadata": "^0.2.2",
+    "swagger-jsdoc": "^6.2.8",
+    "swagger-ui-express": "^5.0.1",
+    "typeorm": "^0.3.20",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/jsonwebtoken": "^9.0.7",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^22.10.2",
+    "@types/swagger-jsdoc": "^6.0.4",
+    "@types/swagger-ui-express": "^4.1.8",
+    "ts-node": "^10.9.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

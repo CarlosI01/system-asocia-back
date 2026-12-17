@@ -1,0 +1,88 @@
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  JoinColumn,
+  ManyToOne,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from 'typeorm'
+import { Association } from './Association'
+
+/**
+ * Configuración operativa de la asociación.
+ *
+ * `monto_aportacion_mensual` es la cuota fija que se precarga en el formulario
+ * de aportaciones. `permite_excepcion_monto` habilita que tesorería registre un
+ * monto distinto; `mes_cierre_anual` define el único mes habilitado para
+ * retiros de ahorro (por defecto diciembre).
+ */
+@Entity({ schema: 'core', name: 'configuration' })
+@Index('uq_core_configuration_association', ['associationId'], { unique: true })
+export class SystemConfiguration {
+  @PrimaryGeneratedColumn('uuid')
+  id!: string
+
+  @Column({ name: 'association_id', type: 'uuid' })
+  associationId!: string
+
+  @Column({ name: 'monto_aportacion_mensual', type: 'numeric', precision: 18, scale: 2 })
+  montoAportacionMensual!: string
+
+  @Column({ name: 'permite_excepcion_monto', type: 'boolean' })
+  permiteExcepcionMonto!: boolean
+
+  @Column({ name: 'mes_cierre_anual', type: 'smallint' })
+  mesCierreAnual!: number
+
+  @Column({
+    name: 'monto_minimo_fondo_voluntario',
+    type: 'numeric',
+    precision: 18,
+    scale: 2,
+    default: 0,
+  })
+  montoMinimoFondoVoluntario!: string
+
+  @Column({
+    name: 'monto_gasto_administrativo',
+    type: 'numeric',
+    precision: 18,
+    scale: 2,
+    default: 1,
+  })
+  montoGastoAdministrativo!: string
+
+  @Column({
+    name: 'plazo_minimo_retiro_ahorro_dias',
+    type: 'int',
+    default: 365,
+  })
+  plazoMinimoRetiroAhorroDias!: number
+
+  @Column({
+    name: 'monto_multa_inasistencia_reunion',
+    type: 'numeric',
+    precision: 18,
+    scale: 2,
+    default: 5,
+  })
+  montoMultaInasistenciaReunion!: string
+
+  @Column({
+    name: 'periodo_vigencia_tasas_anio',
+    type: 'int',
+  })
+  periodoVigenciaTasasAnio!: number
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt!: Date
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
+  updatedAt!: Date
+
+  @ManyToOne(() => Association)
+  @JoinColumn({ name: 'association_id' })
+  association!: Association
+}

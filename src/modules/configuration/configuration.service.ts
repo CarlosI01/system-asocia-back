@@ -1,0 +1,220 @@
+import type { EntityManager } from 'typeorm'
+import { AppDataSource } from '../../config/database'
+import {
+  Association,
+  ContributionPlan,
+  SystemConfiguration,
+} from '../../entities'
+import { AppError } from '../../utils/AppError'
+import { auditService } from '../audit/audit.service'
+import type { AuditContext } from '../audit/audit.context'
+import type { UpdateConfigurationInput } from './configuration.schema'
+
+const DEFAULT_MONTHLY_AMOUNT = '25.00'
+const DEFAULT_EXCEPTION_ALLOWED = true
+const DEFAULT_CLOSING_MONTH = 12
+const DEFAULT_VOLUNTARY_MINIMUM = '0.00'
+const DEFAULT_ADMIN_EXPENSE = '1.00'
+const DEFAULT_ANNUAL_SAVINGS_LOCK_DAYS = 365
+const DEFAULT_ATTENDANCE_FINE = '5.00'
+
+export type ConfigurationDto = {
+  id: string
+  associationId: string
+  montoAportacionMensual: string
+  permiteExcepcionMonto: boolean
+  mesCierreAnual: number
+  montoMinimoFondoVoluntario: string
+  montoGastoAdministrativo: string
+  plazoMinimoRetiroAhorroDias: number
+  montoMultaInasistenciaReunion: string
+  periodoVigenciaTasasAnio: number
+  createdAt: string
+  updatedAt: string
+}
+
+function toDto(row: SystemConfiguration): ConfigurationDto {
+  return {
+    id: row.id,
+    associationId: row.associationId,
+    montoAportacionMensual: Number(row.montoAportacionMensual).toFixed(2),
+    permiteExcepcionMonto: row.permiteExcepcionMonto,
+    mesCierreAnual: Number(row.mesCierreAnual),
+    montoMinimoFondoVoluntario: Number(
+      row.montoMinimoFondoVoluntario ?? DEFAULT_VOLUNTARY_MINIMUM,
+    ).toFixed(2),
+    montoGastoAdministrativo: Number(
+      row.montoGastoAdministrativo ?? DEFAULT_ADMIN_EXPENSE,
+    ).toFixed(2),
+    plazoMinimoRetiroAhorroDias: Number(
+      row.plazoMinimoRetiroAhorroDias ?? DEFAULT_ANNUAL_SAVINGS_LOCK_DAYS,
+    ),
+    montoMultaInasistenciaReunion: Number(
+      row.montoMultaInasistenciaReunion ?? DEFAULT_ATTENDANCE_FINE,
+    ).toFixed(2),
+    periodoVigenciaTasasAnio: Number(
+      row.periodoVigenciaTasasAnio ?? new Date().getUTCFullYear(),
+    ),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  }
+}
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10)
+}
+
+class ConfigurationService {
+  /**
+   * Obtiene o crea la configuración de la asociación. Es seguro llamarlo
+   * dentro de una transacción de negocio (aportaciones, retiros, reuniones).
+   */
+  async getOrCreate(
+    manager: EntityManager,
+    associationId: string,
+  ): Promise<SystemConfiguration> {
+    const existing = await manager.findOne(SystemConfiguration, {
+      where: { associationId },
+    })
+
+    if (existing) return existing
+
+    const planRows = await manager.query<Array<{ amount: string }>>(
+      `SELECT amount::text AS amount
+         FROM savings.contribution_plans
+        WHERE association_id = $1 AND status = 'active'
+        ORDER BY effective_from DESC, version DESC
+        LIMIT 1`,
+      [associationId],
+    )
+
+    const row = manager.create(SystemConfiguration, {
+      associationId,
+      montoAportacionMensual: planRows[0]?.amount ?? DEFAULT_MONTHLY_AMOUNT,
+      permiteExcepcionMonto: DEFAULT_EXCEPTION_ALLOWED,
+      mesCierreAnual: DEFAULT_CLOSING_MONTH,
+      montoMinimoFondoVoluntario: DEFAULT_VOLUNTARY_MINIMUM,
+      montoGastoAdministrativo: DEFAULT_ADMIN_EXPENSE,
+      plazoMinimoRetiroAhorroDias: DEFAULT_ANNUAL_SAVINGS_LOCK_DAYS,
+      montoMultaInasistenciaReunion: DEFAULT_ATTENDANCE_FINE,
+      periodoVigenciaTasasAnio: new Date().getUTCFullYear(),
+    })
+
+    try {
+      return await manager.save(row)
+    } catch (error) {
+      // Otra transacción pudo crear la fila entre la lectura y la escritura.
+      const concurrent = await manager.findOne(SystemConfiguration, {
+        where: { associationId },
+      })
+
+      if (concurrent) return concurrent
+      throw error
+    }
+  }
+
+  async get(associationId: string): Promise<ConfigurationDto> {
+    const row = await this.getOrCreate(AppDataSource.manager, associationId)
+    return toDto(row)
+  }
+
+  async update(
+    associationId: string,
+    input: UpdateConfigurationInput,
+    context: AuditContext,
+  ): Promise<ConfigurationDto> {
+    const result = await AppDataSource.transaction(async (manager) => {
+      const association = await manager.findOne(Association, {
+        where: { id: associationId },
+      })
+
+      if (!association) {
+        throw new AppError(404, 'ORGANIZATION_NOT_FOUND', 'La organización no existe.')
+      }
+
+      const current = await this.getOrCreate(manager, associationId)
+      const before = toDto(current)
+
+      if (input.montoAportacionMensual !== undefined) {
+        current.montoAportacionMensual = input.montoAportacionMensual
+      }
+      if (input.permiteExcepcionMonto !== undefined) {
+        current.permiteExcepcionMonto = input.permiteExcepcionMonto
+      }
+      if (input.mesCierreAnual !== undefined) {
+        current.mesCierreAnual = input.mesCierreAnual
+      }
+      if (input.montoMinimoFondoVoluntario !== undefined) {
+        current.montoMinimoFondoVoluntario = input.montoMinimoFondoVoluntario
+      }
+      if (input.montoGastoAdministrativo !== undefined) {
+        current.montoGastoAdministrativo = input.montoGastoAdministrativo
+      }
+      if (input.plazoMinimoRetiroAhorroDias !== undefined) {
+        current.plazoMinimoRetiroAhorroDias = input.plazoMinimoRetiroAhorroDias
+      }
+      if (input.montoMultaInasistenciaReunion !== undefined) {
+        current.montoMultaInasistenciaReunion = input.montoMultaInasistenciaReunion
+      }
+      if (input.periodoVigenciaTasasAnio !== undefined) {
+        current.periodoVigenciaTasasAnio = input.periodoVigenciaTasasAnio
+      }
+
+      await manager.save(current)
+
+      // La cuota configurada es la fuente de verdad del plan activo. Así las
+      // obligaciones futuras se generan con el mismo monto que la UI precarga.
+      if (input.montoAportacionMensual !== undefined) {
+        const plan = await manager
+          .createQueryBuilder(ContributionPlan, 'plan')
+          .where('plan.association_id = :associationId', { associationId })
+          .andWhere("plan.status = 'active'")
+          .andWhere('(plan.effective_to IS NULL OR plan.effective_to >= CURRENT_DATE)')
+          .orderBy('plan.effective_from', 'DESC')
+          .addOrderBy('plan.version', 'DESC')
+          .getOne()
+
+        if (plan) {
+          plan.amount = input.montoAportacionMensual
+          await manager.save(plan)
+        } else {
+          await manager.save(
+            manager.create(ContributionPlan, {
+              associationId,
+              code: 'STANDARD',
+              amount: input.montoAportacionMensual,
+              dueDay: 1,
+              graceDays: 5,
+              effectiveFrom: today(),
+              effectiveTo: null,
+              refundable: true,
+              status: 'active',
+            }),
+          )
+        }
+      }
+
+      return { before, after: toDto(current) }
+    })
+
+    await auditService.record({
+      associationId,
+      actorUserId: context.actorUserId,
+      actorRoles: context.actorRoles,
+      eventType: 'configuration.updated',
+      entitySchema: 'core',
+      entityTable: 'configuration',
+      entityId: result.after.id,
+      before: result.before,
+      after: result.after,
+      reason: input.reason ?? null,
+      requestId: context.requestId,
+      ipAddress: context.ipAddress,
+      userAgent: context.userAgent,
+    })
+
+    return result.after
+  }
+}
+
+export const configurationService = new ConfigurationService()

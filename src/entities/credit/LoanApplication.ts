@@ -1,0 +1,82 @@
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  JoinColumn,
+  ManyToOne,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+  VersionColumn,
+} from 'typeorm'
+import { Member } from '../core/Member'
+import { CreditPolicyVersion } from '../credit/CreditPolicyVersion'
+import { CreditApplicationStatus } from '../enums'
+
+@Entity({ schema: 'credit', name: 'loan_applications' })
+export class LoanApplication {
+  @PrimaryGeneratedColumn('uuid')
+  id!: string
+
+  @Column({ name: 'application_code', type: 'varchar', length: 32 })
+  applicationCode!: string
+
+  @Column({ name: 'member_id', type: 'uuid' })
+  memberId!: string
+
+  @Column({ name: 'policy_version_id', type: 'uuid' })
+  policyVersionId!: string
+
+  @Column({ name: 'amount_requested', type: 'numeric', precision: 18, scale: 2 })
+  amountRequested!: string
+
+  @Column({ name: 'term_months', type: 'int' })
+  termMonths!: number
+
+  @Column({ name: 'purpose', type: 'text' })
+  purpose!: string
+
+  @Column({ name: 'income_monthly', type: 'numeric', precision: 18, scale: 2, nullable: true })
+  incomeMonthly!: string | null
+
+  @Column({ name: 'expenses_monthly', type: 'numeric', precision: 18, scale: 2, nullable: true })
+  expensesMonthly!: string | null
+
+  @Column({ name: 'debts_monthly', type: 'numeric', precision: 18, scale: 2, nullable: true })
+  debtsMonthly!: string | null
+
+  @Column({ name: 'status', type: 'enum', enum: CreditApplicationStatus, enumName: 'credit.application_status' })
+  status!: CreditApplicationStatus
+
+  @Column({ name: 'recommended_amount', type: 'numeric', precision: 18, scale: 2, nullable: true })
+  recommendedAmount!: string | null
+
+  @Column({ name: 'eligible_maximum_snapshot', type: 'numeric', precision: 18, scale: 2, nullable: true })
+  eligibleMaximumSnapshot!: string | null
+
+  @Column({ name: 'public_observations', type: 'text', nullable: true })
+  publicObservations!: string | null
+
+  @Column({ name: 'private_observations', type: 'text', nullable: true })
+  privateObservations!: string | null
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt!: Date
+
+  @Column({ name: 'submitted_at', type: 'timestamptz', nullable: true })
+  submittedAt!: Date | null
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
+  updatedAt!: Date
+
+  @VersionColumn({ name: 'version' })
+  version!: number
+
+  @ManyToOne(() => Member)
+  @JoinColumn({ name: 'member_id' })
+  member!: Member
+
+  @ManyToOne(() => CreditPolicyVersion)
+  @JoinColumn({ name: 'policy_version_id' })
+  policyVersion!: CreditPolicyVersion
+
+}
