@@ -283,11 +283,12 @@ membersRouter.post(
  * /api/v1/members/initial-contribution-config:
  *   get:
  *     tags: [Members]
- *     summary: Valores fijos de la Aportación Inicial del socio
+ *     summary: Valores configurables de la Aportación Inicial del socio
  *     description: |
- *       Devuelve el monto total, la porción del Seguro de Desgravamen y el neto
- *       a acreditación como Aportación Inicial. Son valores fijos definidos por
- *       el servidor; el formulario de alta solo los muestra en modo lectura.
+ *       Devuelve el monto total configurado en la Configuración institucional,
+ *       la porción del Seguro de Desgravamen y el neto a acreditación como
+ *       Aportación Inicial. El formulario de alta solo los muestra en modo
+ *       lectura y el backend usa el monto configurado al registrar el alta.
  *     security:
  *       - bearerAuth: []
  *     responses:

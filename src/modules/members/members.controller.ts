@@ -15,6 +15,7 @@ import {
   type UploadMemberDocumentInput,
 } from './members.schema'
 import { initialContributionConfig } from './initial-contribution'
+import { configurationService } from '../configuration/configuration.service'
 import { membersService } from './members.service'
 
 function memberIdFrom(req: Request): string {
@@ -67,8 +68,12 @@ export const membersController = {
     })
   }),
 
-  initialContributionConfig: asyncHandler(async (_req, res) => {
-    res.status(200).json({ data: initialContributionConfig(), traceId: _req.traceId })
+  initialContributionConfig: asyncHandler(async (req, res) => {
+    const configuration = await configurationService.get(associationIdFrom(req))
+    res.status(200).json({
+      data: initialContributionConfig(configuration.montoAportacionInicial),
+      traceId: req.traceId,
+    })
   }),
 
   me: asyncHandler(async (req, res) => {

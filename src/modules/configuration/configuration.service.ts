@@ -11,6 +11,7 @@ import type { AuditContext } from '../audit/audit.context'
 import type { UpdateConfigurationInput } from './configuration.schema'
 
 const DEFAULT_MONTHLY_AMOUNT = '25.00'
+const DEFAULT_INITIAL_CONTRIBUTION_AMOUNT = '50.00'
 const DEFAULT_EXCEPTION_ALLOWED = true
 const DEFAULT_CLOSING_MONTH = 12
 const DEFAULT_VOLUNTARY_MINIMUM = '0.00'
@@ -27,6 +28,7 @@ export type ConfigurationDto = {
   id: string
   associationId: string
   montoAportacionMensual: string
+  montoAportacionInicial: string
   permiteExcepcionMonto: boolean
   mesCierreAnual: number
   montoMinimoFondoVoluntario: string
@@ -46,6 +48,9 @@ function toDto(row: SystemConfiguration): ConfigurationDto {
     id: row.id,
     associationId: row.associationId,
     montoAportacionMensual: Number(row.montoAportacionMensual).toFixed(2),
+    montoAportacionInicial: Number(
+      row.montoAportacionInicial ?? DEFAULT_INITIAL_CONTRIBUTION_AMOUNT,
+    ).toFixed(2),
     permiteExcepcionMonto: row.permiteExcepcionMonto,
     mesCierreAnual: Number(row.mesCierreAnual),
     montoMinimoFondoVoluntario: Number(
@@ -105,6 +110,7 @@ class ConfigurationService {
     const row = manager.create(SystemConfiguration, {
       associationId,
       montoAportacionMensual: planRows[0]?.amount ?? DEFAULT_MONTHLY_AMOUNT,
+      montoAportacionInicial: DEFAULT_INITIAL_CONTRIBUTION_AMOUNT,
       permiteExcepcionMonto: DEFAULT_EXCEPTION_ALLOWED,
       mesCierreAnual: DEFAULT_CLOSING_MONTH,
       montoMinimoFondoVoluntario: DEFAULT_VOLUNTARY_MINIMUM,
@@ -154,6 +160,9 @@ class ConfigurationService {
 
       if (input.montoAportacionMensual !== undefined) {
         current.montoAportacionMensual = input.montoAportacionMensual
+      }
+      if (input.montoAportacionInicial !== undefined) {
+        current.montoAportacionInicial = input.montoAportacionInicial
       }
       if (input.permiteExcepcionMonto !== undefined) {
         current.permiteExcepcionMonto = input.permiteExcepcionMonto

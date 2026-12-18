@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { AppError } from '../../utils/AppError'
 import { moneyToCents } from '../finance/finance.constants'
+import { INITIAL_CONTRIBUTION_INSURANCE_AMOUNT } from '../members/initial-contribution'
 
 const rawMoneySchema = z.union([
   z.number().finite(),
@@ -29,6 +30,12 @@ export const nonNegativeAmountSchema = rawMoneySchema
 export const updateConfigurationSchema = z
   .object({
     montoAportacionMensual: contributionAmountSchema.optional(),
+    montoAportacionInicial: contributionAmountSchema
+      .refine(
+        (value) => moneyToCents(value) >= moneyToCents(INITIAL_CONTRIBUTION_INSURANCE_AMOUNT),
+        `El monto de Aportación Inicial debe cubrir al menos el Seguro de Desgravamen (USD ${INITIAL_CONTRIBUTION_INSURANCE_AMOUNT}).`,
+      )
+      .optional(),
     permiteExcepcionMonto: z.boolean().optional(),
     mesCierreAnual: z.coerce.number().int().min(1).max(12).optional(),
     montoMinimoFondoVoluntario: nonNegativeAmountSchema.optional(),
@@ -65,6 +72,7 @@ export const updateConfigurationSchema = z
   .refine(
     (value) =>
       value.montoAportacionMensual !== undefined ||
+      value.montoAportacionInicial !== undefined ||
       value.permiteExcepcionMonto !== undefined ||
       value.mesCierreAnual !== undefined ||
       value.montoMinimoFondoVoluntario !== undefined ||

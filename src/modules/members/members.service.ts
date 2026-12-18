@@ -31,6 +31,7 @@ import { decryptPii, encryptPii, hmacHex, normalizeEmail } from '../../utils/cry
 import { auditService } from '../audit/audit.service'
 import type { AuditContext } from '../audit/audit.context'
 import { findMemberIdForUser } from '../authorization/authorization.service'
+import { configurationService } from '../configuration/configuration.service'
 import { medioPagoFor } from '../finance/finance.constants'
 import { getFundForUpdate, memberFundBalances, nextReceiptNumber } from '../finance/ledger.service'
 import { initialContributionConfig } from './initial-contribution'
@@ -1542,8 +1543,9 @@ class MembersService {
 
   /**
    * Registra el pago único de Aportación Inicial dentro de la misma transacción
-   * del alta. Los montos se calculan siempre en el servidor con las constantes
-   * fijas de la Caja y se emite un comprobante secuencial COM.
+   * del alta. El monto total se toma de la Configuración institucional y el
+   * Seguro de Desgravamen se descuenta según la regla vigente; se emite un
+   * comprobante secuencial COM.
    */
   private async recordInitialContribution(
     manager: EntityManager,
@@ -1553,7 +1555,10 @@ class MembersService {
     input: CreateMemberInput,
     context: AuditContext,
   ) {
-    const breakdown = initialContributionConfig()
+    const configuration = await configurationService.getOrCreate(manager, associationId)
+    const breakdown = initialContributionConfig(
+      Number(configuration.montoAportacionInicial).toFixed(2),
+    )
     const method = input.initialContributionMethod ?? 'cash'
     const externalReference = input.initialContributionReference?.trim() || null
     const fund = await getFundForUpdate(manager, associationId, 'savings')

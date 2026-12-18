@@ -77,6 +77,15 @@ export class SystemConfiguration {
   periodoVigenciaTasasAnio!: number
 
   @Column({
+    name: 'aportacion_inicial_monto',
+    type: 'numeric',
+    precision: 12,
+    scale: 2,
+    default: 50,
+  })
+  montoAportacionInicial!: string
+
+  @Column({
     name: 'planilla_luz_obligatoria',
     type: 'boolean',
     default: false,

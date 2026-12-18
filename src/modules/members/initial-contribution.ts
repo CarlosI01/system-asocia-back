@@ -1,9 +1,10 @@
 import { centsToMoney, moneyToCents } from '../finance/finance.constants'
 
 /**
- * Aportación Inicial del socio: pago único de valores fijos definidos por la Caja.
- * El operador no puede modificarlos desde el formulario de alta; el backend
- * siempre calcula el desglose con estas constantes.
+ * Aportación Inicial del socio: pago único definido en la Configuración
+ * institucional. El Seguro de Desgravamen es la porción fija que se descuenta
+ * del total; el operador no edita el monto desde el formulario de alta y el
+ * backend siempre calcula el desglose con el monto configurado.
  */
 export const INITIAL_CONTRIBUTION_TOTAL_AMOUNT = '50.00'
 export const INITIAL_CONTRIBUTION_INSURANCE_AMOUNT = '5.00'
@@ -17,12 +18,14 @@ export type InitialContributionConfig = {
   netAmount: string
 }
 
-export function initialContributionConfig(): InitialContributionConfig {
-  const totalCents = moneyToCents(INITIAL_CONTRIBUTION_TOTAL_AMOUNT)
+export function initialContributionConfig(
+  totalAmount: string = INITIAL_CONTRIBUTION_TOTAL_AMOUNT,
+): InitialContributionConfig {
+  const totalCents = moneyToCents(totalAmount)
   const insuranceCents = moneyToCents(INITIAL_CONTRIBUTION_INSURANCE_AMOUNT)
   const netCents = totalCents - insuranceCents
 
-  if (totalCents <= 0 || insuranceCents < 0 || netCents < 0) {
+  if (!Number.isFinite(totalCents) || totalCents <= 0 || insuranceCents < 0 || netCents < 0) {
     throw new Error('Configuración inválida de Aportación Inicial y Seguro de Desgravamen.')
   }
 
