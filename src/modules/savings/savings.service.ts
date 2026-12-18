@@ -150,6 +150,8 @@ type StatementSummaryRow = {
   debits: string
   closing_balance: string
   total: string
+  deposits_count: string
+  deposits_amount: string
 }
 
 type ReceiptRow = {
@@ -322,6 +324,10 @@ export type StatementResult = {
     periodDebits: string
     closingBalance: string
     movements: number
+    /** Cantidad de aportaciones/depósitos registrados en el rango. */
+    depositsCount: number
+    /** Suma de las aportaciones/depósitos registrados en el rango. */
+    depositsTotal: string
     from: string | null
     to: string | null
   }
@@ -988,7 +994,23 @@ class SavingsService {
               COUNT(*) FILTER (
                 WHERE entry.recognized_at >= $2::date
                   AND entry.recognized_at < ($3::date + interval '1 day')
-              )::text AS total
+              )::text AS total,
+              COUNT(*) FILTER (
+                WHERE entry.recognized_at >= $2::date
+                  AND entry.recognized_at < ($3::date + interval '1 day')
+                  AND entry.signed_amount > 0
+                  AND entry.movement_type NOT ILIKE '%profit%'
+                  AND entry.movement_type NOT ILIKE '%interest%'
+                  AND entry.movement_type NOT ILIKE '%rendimiento%'
+              )::text AS deposits_count,
+              COALESCE(SUM(entry.signed_amount) FILTER (
+                WHERE entry.recognized_at >= $2::date
+                  AND entry.recognized_at < ($3::date + interval '1 day')
+                  AND entry.signed_amount > 0
+                  AND entry.movement_type NOT ILIKE '%profit%'
+                  AND entry.movement_type NOT ILIKE '%interest%'
+                  AND entry.movement_type NOT ILIKE '%rendimiento%'
+              ), 0)::text AS deposits_amount
          FROM savings.savings_entries entry
          INNER JOIN savings.member_savings_accounts account
            ON account.id = entry.savings_account_id
@@ -1047,6 +1069,8 @@ class SavingsService {
       debits: '0',
       closing_balance: '0',
       total: '0',
+      deposits_count: '0',
+      deposits_amount: '0',
     }
 
     const total = Number(summary.total ?? 0)
@@ -1092,6 +1116,8 @@ class SavingsService {
         periodDebits: money(summary.debits),
         closingBalance: money(summary.closing_balance),
         movements: total,
+        depositsCount: Number(summary.deposits_count ?? 0),
+        depositsTotal: money(summary.deposits_amount),
         from: query.from ?? null,
         to: query.to ?? null,
       },
