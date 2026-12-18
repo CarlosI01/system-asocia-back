@@ -63,6 +63,19 @@ const addressSchema = z.string().trim().min(5).max(300)
 const reasonSchema = z.string().trim().min(3).max(180)
 const noteSchema = z.string().trim().max(2000)
 
+const optionalProfileText = (max: number) => z.string().trim().max(max).optional()
+
+const beneficiarySchema = z
+  .object({
+    fullName: z.string().trim().min(2, 'Los nombres y apellidos del beneficiario son obligatorios.').max(280),
+    identityNumber: z
+      .string()
+      .trim()
+      .regex(/^\d{10}$/, 'La cédula del beneficiario debe tener exactamente 10 dígitos numéricos.'),
+    relationship: z.string().trim().max(80).optional().or(z.literal('')),
+  })
+  .strict()
+
 export const CONTACT_KINDS = ['email', 'phone', 'mobile', 'address', 'other'] as const
 export type ContactKind = (typeof CONTACT_KINDS)[number]
 
@@ -79,11 +92,16 @@ const baseMemberFields = {
   givenNames: givenNamesSchema.optional(),
   familyNames: familyNamesSchema.optional(),
   birthDate: isoDateSchema.nullable().optional(),
+  birthPlace: optionalProfileText(160),
+  nationality: optionalProfileText(80),
+  occupation: optionalProfileText(160),
   identityType: identityTypeSchema.optional(),
   identityNumber: identityNumberSchema.optional(),
   email: emailSchema.optional(),
   phone: phoneSchema.optional(),
   address: addressSchema.optional(),
+  city: optionalProfileText(120),
+  province: optionalProfileText(120),
   contacts: z.array(contactSchema).max(20).optional(),
 }
 
@@ -125,6 +143,14 @@ export const createMemberSchema = z
       .string()
       .uuid('El socio patrocinador debe ser un UUID válido.')
       .optional(),
+    isSocio15Septiembre: z.boolean().optional(),
+    representedByMemberId: z
+      .string()
+      .uuid('El socio representante debe ser un UUID válido.')
+      .optional(),
+    beneficiary: beneficiarySchema.optional(),
+    authorizationAccepted: z.boolean().optional(),
+    termsAccepted: z.boolean().optional(),
     joinedOn: isoDateSchema.optional(),
     status: z.nativeEnum(CoreMemberStatus).optional(),
     /** Pago único de Aportación Inicial: solo método y referencia; los montos son fijos del servidor. */
@@ -219,6 +245,36 @@ export const createMemberSchema = z
         message: 'El socio debe tener al menos 18 años cumplidos.',
       })
     }
+
+    if (data.isSocio15Septiembre === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['isSocio15Septiembre'],
+        message: 'Indica si es socio de la asociación 15 de septiembre.',
+      })
+    } else if (data.isSocio15Septiembre === false && !data.representedByMemberId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['representedByMemberId'],
+        message: 'Selecciona al socio que lo(a) representa.',
+      })
+    }
+
+    if (data.authorizationAccepted !== true) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['authorizationAccepted'],
+        message: 'Debes autorizar a la Caja de Ahorro para registrar al socio.',
+      })
+    }
+
+    if (data.termsAccepted !== true) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['termsAccepted'],
+        message: 'Debes aceptar los términos y condiciones de la Caja de Ahorro.',
+      })
+    }
   })
 
 export const updateMemberSchema = z
@@ -227,12 +283,25 @@ export const updateMemberSchema = z
     givenNames: givenNamesSchema.optional(),
     familyNames: familyNamesSchema.optional(),
     birthDate: birthDateSchema.nullable().optional(),
+    birthPlace: optionalProfileText(160),
+    nationality: optionalProfileText(80),
+    occupation: optionalProfileText(160),
     identityType: identityTypeSchema.optional(),
     identityNumber: identityNumberSchema.optional(),
     email: emailSchema.optional(),
     phone: phoneSchema.optional(),
     address: addressSchema.optional(),
+    city: optionalProfileText(120),
+    province: optionalProfileText(120),
     contacts: z.array(contactSchema).max(20).optional(),
+    isSocio15Septiembre: z.boolean().optional(),
+    representedByMemberId: z
+      .string()
+      .uuid('El socio representante debe ser un UUID válido.')
+      .optional(),
+    beneficiary: beneficiarySchema.optional(),
+    authorizationAccepted: z.boolean().optional(),
+    termsAccepted: z.boolean().optional(),
     version: z.coerce.number().int().min(1).optional(),
     reason: z.string().trim().max(500).optional(),
   })
@@ -265,6 +334,30 @@ export const updateMemberSchema = z
         })
       }
     }
+
+    if (data.isSocio15Septiembre === false && !data.representedByMemberId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['representedByMemberId'],
+        message: 'Selecciona al socio que lo(a) representa.',
+      })
+    }
+
+    if (data.authorizationAccepted === false) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['authorizationAccepted'],
+        message: 'La autorización a la Caja de Ahorro debe estar aceptada.',
+      })
+    }
+
+    if (data.termsAccepted === false) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['termsAccepted'],
+        message: 'Los términos y condiciones deben estar aceptados.',
+      })
+    }
   })
 
 export const changeMemberStatusSchema = z
@@ -282,6 +375,7 @@ export const memberIdParamSchema = z.string().uuid('El identificador del socio d
 
 export const MEMBER_DOCUMENT_TYPES = [
   'cedula',
+  'planilla_luz',
   'solicitud_ingreso',
   'contrato',
   'certificado_aporte',

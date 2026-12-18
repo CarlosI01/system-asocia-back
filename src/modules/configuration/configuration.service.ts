@@ -17,6 +17,11 @@ const DEFAULT_VOLUNTARY_MINIMUM = '0.00'
 const DEFAULT_ADMIN_EXPENSE = '1.00'
 const DEFAULT_ANNUAL_SAVINGS_LOCK_DAYS = 365
 const DEFAULT_ATTENDANCE_FINE = '5.00'
+const DEFAULT_PLANILLA_LUZ_OBLIGATORIA = false
+const DEFAULT_AUTHORIZATION_TEXT =
+  'Autorizo a la Caja de Ahorro de la Asociación 15 de Septiembre a solicitar, verificar, conservar y tratar mi información personal y financiera para la gestión de mi membresía, ahorros, créditos y demás servicios institucionales.'
+const DEFAULT_TERMS_TEXT =
+  'He leído y acepto los términos y condiciones de la Caja de Ahorro.'
 
 export type ConfigurationDto = {
   id: string
@@ -29,6 +34,9 @@ export type ConfigurationDto = {
   plazoMinimoRetiroAhorroDias: number
   montoMultaInasistenciaReunion: string
   periodoVigenciaTasasAnio: number
+  planillaLuzObligatoria: boolean
+  textoAutorizacionCaja: string
+  textoTerminosCondiciones: string
   createdAt: string
   updatedAt: string
 }
@@ -55,6 +63,12 @@ function toDto(row: SystemConfiguration): ConfigurationDto {
     periodoVigenciaTasasAnio: Number(
       row.periodoVigenciaTasasAnio ?? new Date().getUTCFullYear(),
     ),
+    planillaLuzObligatoria:
+      row.planillaLuzObligatoria ?? DEFAULT_PLANILLA_LUZ_OBLIGATORIA,
+    textoAutorizacionCaja:
+      row.textoAutorizacionCaja?.trim() || DEFAULT_AUTHORIZATION_TEXT,
+    textoTerminosCondiciones:
+      row.textoTerminosCondiciones?.trim() || DEFAULT_TERMS_TEXT,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -98,6 +112,9 @@ class ConfigurationService {
       plazoMinimoRetiroAhorroDias: DEFAULT_ANNUAL_SAVINGS_LOCK_DAYS,
       montoMultaInasistenciaReunion: DEFAULT_ATTENDANCE_FINE,
       periodoVigenciaTasasAnio: new Date().getUTCFullYear(),
+      planillaLuzObligatoria: DEFAULT_PLANILLA_LUZ_OBLIGATORIA,
+      textoAutorizacionCaja: DEFAULT_AUTHORIZATION_TEXT,
+      textoTerminosCondiciones: DEFAULT_TERMS_TEXT,
     })
 
     try {
@@ -158,6 +175,15 @@ class ConfigurationService {
       }
       if (input.periodoVigenciaTasasAnio !== undefined) {
         current.periodoVigenciaTasasAnio = input.periodoVigenciaTasasAnio
+      }
+      if (input.planillaLuzObligatoria !== undefined) {
+        current.planillaLuzObligatoria = input.planillaLuzObligatoria
+      }
+      if (input.textoAutorizacionCaja !== undefined) {
+        current.textoAutorizacionCaja = input.textoAutorizacionCaja
+      }
+      if (input.textoTerminosCondiciones !== undefined) {
+        current.textoTerminosCondiciones = input.textoTerminosCondiciones
       }
 
       await manager.save(current)

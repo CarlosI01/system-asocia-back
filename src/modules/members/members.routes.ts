@@ -16,6 +16,89 @@ import {
 export const membersRouter = Router()
 
 const MAX_CEDULA_PDF_BYTES = 5 * 1024 * 1024
+const MAX_PLANILLA_LUZ_BYTES = 5 * 1024 * 1024
+
+const PLANILLA_LUZ_MIME_EXTENSIONS: Record<string, readonly string[]> = {
+  'application/pdf': ['.pdf'],
+  'image/jpeg': ['.jpg', '.jpeg'],
+  'image/png': ['.png'],
+  'image/webp': ['.webp'],
+}
+
+const planillaLuzUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_PLANILLA_LUZ_BYTES,
+    files: 1,
+    fields: 5,
+  },
+  fileFilter: (_req, file, callback) => {
+    const contentType = (file.mimetype ?? '').toLowerCase()
+    const allowedExtensions = PLANILLA_LUZ_MIME_EXTENSIONS[contentType]
+    const lowerName = (file.originalname ?? '').toLowerCase()
+
+    if (
+      !allowedExtensions ||
+      !allowedExtensions.some((extension) => lowerName.endsWith(extension))
+    ) {
+      callback(
+        new AppError(
+          422,
+          'INVALID_DOCUMENT_TYPE',
+          'La planilla de luz debe ser un archivo PDF o una imagen (JPG, PNG o WEBP).',
+          [
+            {
+              field: 'file',
+              message: 'Formatos permitidos: PDF, JPG, JPEG, PNG o WEBP.',
+            },
+          ],
+        ),
+      )
+      return
+    }
+
+    callback(null, true)
+  },
+})
+
+/**
+ * Middleware multipart/form-data para la planilla de luz. Acepta PDF o imagen
+ * en el campo `file` (también `planilla` o `archivo` por compatibilidad).
+ */
+function uploadPlanillaLuzMiddleware(req: Request, res: Response, next: NextFunction): void {
+  planillaLuzUpload.any()(req, res, (error: unknown) => {
+    if (error) {
+      next(error)
+      return
+    }
+
+    const files = (req.files as Express.Multer.File[] | undefined) ?? []
+    const file =
+      files.find((item) => item.fieldname === 'file') ??
+      files.find((item) => item.fieldname === 'planilla' || item.fieldname === 'archivo') ??
+      files[0]
+
+    if (!file) {
+      next(
+        new AppError(
+          422,
+          'FILE_REQUIRED',
+          'Selecciona el archivo PDF o imagen de la planilla de luz.',
+          [{ field: 'file', message: 'El campo multipart `file` es obligatorio.' }],
+        ),
+      )
+      return
+    }
+
+    if (file.size > MAX_PLANILLA_LUZ_BYTES) {
+      next(new AppError(413, 'FILE_TOO_LARGE', 'La planilla de luz no puede superar los 5 MB.'))
+      return
+    }
+
+    req.file = file
+    next()
+  })
+}
 
 const cedulaUpload = multer({
   storage: multer.memoryStorage(),
@@ -487,6 +570,41 @@ membersRouter.post(
   requirePermission('members.manage'),
   validateBody(uploadMemberDocumentSchema),
   membersController.uploadDocument,
+)
+
+/**
+ * @openapi
+ * /api/v1/members/{memberId}/planilla-luz:
+ *   post:
+ *     tags: [Members]
+ *     summary: Subir la planilla de luz del socio
+ *     description: |
+ *       Requiere `members.manage`. Recibe `multipart/form-data` con el archivo
+ *       en el campo `file`. Acepta PDF o imagen (JPG, JPEG, PNG, WEBP) de hasta
+ *       5 MB. Se guarda en el expediente digital como documento tipo
+ *       `planilla_luz`; si ya existe una planilla activa se reemplaza.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: memberId, required: true, schema: { type: string, format: uuid } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         multipart/form-data:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               file: { type: string, format: binary }
+ *     responses:
+ *       201: { description: Planilla de luz registrada }
+ *       413: { description: El archivo supera 5 MB }
+ *       422: { description: Archivo ausente o formato inválido }
+ */
+membersRouter.post(
+  '/:memberId/planilla-luz',
+  authenticateJwt,
+  requirePermission('members.manage'),
+  uploadPlanillaLuzMiddleware,
+  membersController.uploadPlanillaLuz,
 )
 
 /**

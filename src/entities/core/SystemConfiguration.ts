@@ -76,6 +76,28 @@ export class SystemConfiguration {
   })
   periodoVigenciaTasasAnio!: number
 
+  @Column({
+    name: 'planilla_luz_obligatoria',
+    type: 'boolean',
+    default: false,
+  })
+  planillaLuzObligatoria!: boolean
+
+  @Column({
+    name: 'texto_autorizacion_caja',
+    type: 'text',
+    default:
+      'Autorizo a la Caja de Ahorro de la Asociación 15 de Septiembre a solicitar, verificar, conservar y tratar mi información personal y financiera para la gestión de mi membresía, ahorros, créditos y demás servicios institucionales.',
+  })
+  textoAutorizacionCaja!: string
+
+  @Column({
+    name: 'texto_terminos_condiciones',
+    type: 'text',
+    default: 'He leído y acepto los términos y condiciones de la Caja de Ahorro.',
+  })
+  textoTerminosCondiciones!: string
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date
 

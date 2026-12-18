@@ -46,6 +46,19 @@ export const updateConfigurationSchema = z
       .min(2000)
       .max(2100)
       .optional(),
+    planillaLuzObligatoria: z.boolean().optional(),
+    textoAutorizacionCaja: z
+      .string()
+      .trim()
+      .min(10, 'El texto de autorización debe tener al menos 10 caracteres.')
+      .max(2000)
+      .optional(),
+    textoTerminosCondiciones: z
+      .string()
+      .trim()
+      .min(10, 'El texto de términos y condiciones debe tener al menos 10 caracteres.')
+      .max(2000)
+      .optional(),
     reason: z.string().trim().max(500).optional(),
   })
   .strict()
@@ -58,7 +71,10 @@ export const updateConfigurationSchema = z
       value.montoGastoAdministrativo !== undefined ||
       value.plazoMinimoRetiroAhorroDias !== undefined ||
       value.montoMultaInasistenciaReunion !== undefined ||
-      value.periodoVigenciaTasasAnio !== undefined,
+      value.periodoVigenciaTasasAnio !== undefined ||
+      value.planillaLuzObligatoria !== undefined ||
+      value.textoAutorizacionCaja !== undefined ||
+      value.textoTerminosCondiciones !== undefined,
     'Debe enviar al menos un campo de configuración.',
   )
 

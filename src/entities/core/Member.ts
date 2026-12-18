@@ -53,6 +53,21 @@ export class Member {
   @Column({ name: 'cedula_pdf_uploaded_at', type: 'timestamptz', nullable: true })
   cedulaPdfUploadedAt!: Date | null
 
+  @Column({ name: 'is_socio_15_septiembre', type: 'boolean', nullable: true })
+  isSocio15Septiembre!: boolean | null
+
+  @Column({ name: 'represented_by_member_id', type: 'uuid', nullable: true })
+  representedByMemberId!: string | null
+
+  @Column({ name: 'authorization_accepted', type: 'boolean', default: false })
+  authorizationAccepted!: boolean
+
+  @Column({ name: 'terms_accepted', type: 'boolean', default: false })
+  termsAccepted!: boolean
+
+  @Column({ name: 'authorization_accepted_at', type: 'timestamptz', nullable: true })
+  authorizationAcceptedAt!: Date | null
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date
 
@@ -73,5 +88,9 @@ export class Member {
   @ManyToOne(() => Member, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'recomendado_por_id' })
   recommendedBy!: Member | null
+
+  @ManyToOne(() => Member, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'represented_by_member_id' })
+  representedBy!: Member | null
 
 }

@@ -183,6 +183,33 @@ export const membersController = {
     res.status(201).json({ data, traceId: req.traceId })
   }),
 
+  uploadPlanillaLuz: asyncHandler(async (req, res) => {
+    const file = req.file
+
+    if (!file) {
+      throw new AppError(
+        422,
+        'FILE_REQUIRED',
+        'Selecciona el archivo PDF o imagen de la planilla de luz.',
+        [{ field: 'file', message: 'El campo multipart `file` es obligatorio.' }],
+      )
+    }
+
+    const data = await membersService.uploadPlanillaLuz(
+      memberIdFrom(req),
+      associationIdFrom(req),
+      {
+        buffer: file.buffer,
+        originalName: file.originalname,
+        contentType: file.mimetype,
+        size: file.size,
+      },
+      auditContextFrom(req),
+    )
+
+    res.status(201).json({ data, traceId: req.traceId })
+  }),
+
   downloadCedulaPdf: asyncHandler(async (req, res) => {
     const file = await membersService.getCedulaPdf(
       memberIdFrom(req),

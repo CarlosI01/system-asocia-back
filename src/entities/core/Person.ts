@@ -32,6 +32,24 @@ export class Person {
   @Column({ name: 'identity_last4', type: 'char', length: 4, nullable: true })
   identityLast4!: string | null
 
+  @Column({ name: 'birth_place', type: 'varchar', length: 160, nullable: true })
+  birthPlace!: string | null
+
+  @Column({ name: 'nationality', type: 'varchar', length: 80, nullable: true })
+  nationality!: string | null
+
+  @Column({ name: 'occupation', type: 'varchar', length: 160, nullable: true })
+  occupation!: string | null
+
+  @Column({ name: 'address_line', type: 'varchar', length: 300, nullable: true })
+  addressLine!: string | null
+
+  @Column({ name: 'city', type: 'varchar', length: 120, nullable: true })
+  city!: string | null
+
+  @Column({ name: 'province', type: 'varchar', length: 120, nullable: true })
+  province!: string | null
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date
 

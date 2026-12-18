@@ -97,6 +97,14 @@ const UPLOADS_ROOT = path.resolve(
 /** Ruta física exigida para el PDF de la cédula: `/uploads/socios/cedulas/`. */
 const CEDULA_STORAGE_ROOT = path.join(UPLOADS_ROOT, 'socios', 'cedulas')
 const MAX_CEDULA_PDF_BYTES = 5 * 1024 * 1024
+const MAX_PLANILLA_LUZ_BYTES = 5 * 1024 * 1024
+
+const PLANILLA_LUZ_MIME_TYPES: Record<string, readonly string[]> = {
+  'application/pdf': ['.pdf'],
+  'image/jpeg': ['.jpg', '.jpeg'],
+  'image/png': ['.png'],
+  'image/webp': ['.webp'],
+}
 
 type DocumentFileRow = {
   id: string
@@ -210,6 +218,15 @@ export type UploadCedulaPdfInput = {
   size: number
 }
 
+export type UploadPlanillaLuzInput = UploadCedulaPdfInput
+
+export type MemberBeneficiaryDto = {
+  fullName: string
+  identityNumber: string | null
+  relationship: string | null
+  updatedAt: string | null
+}
+
 export type MemberListItem = {
   id: string
   memberCode: string
@@ -244,6 +261,19 @@ export type MemberDetailDto = {
       memberCode: string
       name: string
     } | null
+    isSocio15Septiembre: boolean | null
+    representedByMemberId: string | null
+    representedBy: {
+      memberId: string
+      memberCode: string
+      name: string
+      identityType: string | null
+      identityNumber: string | null
+      identityLast4: string | null
+    } | null
+    authorizationAccepted: boolean
+    termsAccepted: boolean
+    authorizationAcceptedAt: string | null
     version: number
     createdAt: string | null
     updatedAt: string | null
@@ -254,9 +284,15 @@ export type MemberDetailDto = {
     familyNames: string
     name: string
     birthDate: string | null
+    birthPlace: string | null
+    nationality: string | null
+    occupation: string | null
     identityType: string | null
     identityNumber: string | null
     identityLast4: string | null
+    addressLine: string | null
+    city: string | null
+    province: string | null
     createdAt: string | null
     updatedAt: string | null
   }
@@ -302,7 +338,9 @@ export type MemberDetailDto = {
   }
   statusHistory: MemberStatusHistoryDto[]
   documents: MemberDocumentDto[]
-  /** Aportación Inicial como pago único con su desglose de Seguro de Desgravamen. */
+  beneficiary: MemberBeneficiaryDto | null
+  planillaLuz: MemberDocumentDto | null
+  /** Aportación Inicial como pago único. */
   initialContribution: {
     id: string
     receiptNumber: string
@@ -410,6 +448,36 @@ function normalizePhone(value: string): string {
 
 function normalizeAddress(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function optionalTextOrNull(value: string): string | null {
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function isValidPlanillaLuzSignature(contentType: string, buffer: Buffer): boolean {
+  if (contentType === 'application/pdf') {
+    return buffer.subarray(0, 5).toString('latin1') === '%PDF-'
+  }
+  if (contentType === 'image/jpeg') {
+    return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
+  }
+  if (contentType === 'image/png') {
+    return (
+      buffer.length >= 8 &&
+      buffer
+        .subarray(0, 8)
+        .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    )
+  }
+  if (contentType === 'image/webp') {
+    return (
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('latin1') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('latin1') === 'WEBP'
+    )
+  }
+  return false
 }
 
 function normalizeContactValue(kind: ContactKind, value: string): string {
@@ -594,7 +662,11 @@ class MembersService {
   async getDetail(memberId: string, associationId: string): Promise<MemberDetailDto> {
     const member = await this.members().findOne({
       where: { id: memberId, associationId },
-      relations: { person: true, recommendedBy: { person: true } },
+      relations: {
+        person: true,
+        recommendedBy: { person: true },
+        representedBy: { person: true },
+      },
     })
 
     if (!member) {
@@ -605,6 +677,7 @@ class MembersService {
       contacts,
       statusHistory,
       documents,
+      beneficiaryRows,
       user,
       financial,
       missedContributions,
@@ -624,6 +697,23 @@ class MembersService {
         relations: { file: true },
         order: { createdAt: 'DESC' },
       }),
+      AppDataSource.query<
+        Array<{
+          full_name: string
+          identity_ciphertext: Buffer | null
+          relationship: string | null
+          updated_at: string | Date | null
+        }>
+      >(
+        `SELECT full_name,
+                identity_ciphertext,
+                relationship,
+                updated_at
+           FROM core.member_beneficiaries
+          WHERE member_id = $1
+          LIMIT 1`,
+        [memberId],
+      ),
       AppDataSource.getRepository(User).findOne({ where: { personId: member.personId } }),
       this.financialSummary(memberId),
       AppDataSource.getRepository(ContributionMissEvent).count({
@@ -684,6 +774,29 @@ class MembersService {
         : null,
     }))
 
+    const documentDtos = documents
+      .filter((document) => !document.file?.deletedAt)
+      .map((document): MemberDocumentDto => ({
+        id: document.id,
+        documentType: document.documentType,
+        fileId: document.fileId,
+        fileName: document.file?.originalFilename ?? null,
+        contentType: document.file?.contentType ?? null,
+        byteSize: document.file?.byteSize ?? null,
+        classification: document.file?.classification ?? null,
+        createdAt: isoDateTime(document.createdAt),
+      }))
+
+    const beneficiaryRow = beneficiaryRows[0]
+    const beneficiary: MemberBeneficiaryDto | null = beneficiaryRow
+      ? {
+          fullName: beneficiaryRow.full_name,
+          identityNumber: safeDecrypt(beneficiaryRow.identity_ciphertext),
+          relationship: beneficiaryRow.relationship,
+          updatedAt: isoDateTime(beneficiaryRow.updated_at),
+        }
+      : null
+
     return {
       member: {
         id: member.id,
@@ -701,6 +814,21 @@ class MembersService {
               name: fullName(member.recommendedBy.person),
             }
           : null,
+        isSocio15Septiembre: member.isSocio15Septiembre,
+        representedByMemberId: member.representedByMemberId,
+        representedBy: member.representedBy
+          ? {
+              memberId: member.representedBy.id,
+              memberCode: member.representedBy.memberCode,
+              name: fullName(member.representedBy.person),
+              identityType: member.representedBy.person.identityType,
+              identityNumber: safeDecrypt(member.representedBy.person.identityCiphertext),
+              identityLast4: member.representedBy.person.identityLast4,
+            }
+          : null,
+        authorizationAccepted: Boolean(member.authorizationAccepted),
+        termsAccepted: Boolean(member.termsAccepted),
+        authorizationAcceptedAt: isoDateTime(member.authorizationAcceptedAt),
         version: member.version,
         createdAt: isoDateTime(member.createdAt),
         updatedAt: isoDateTime(member.updatedAt),
@@ -711,9 +839,15 @@ class MembersService {
         familyNames: member.person.familyNames,
         name: fullName(member.person),
         birthDate: member.person.birthDate ? dateOnly(member.person.birthDate) : null,
+        birthPlace: member.person.birthPlace ?? null,
+        nationality: member.person.nationality ?? null,
+        occupation: member.person.occupation ?? null,
         identityType: member.person.identityType,
         identityNumber: safeDecrypt(member.person.identityCiphertext),
         identityLast4: member.person.identityLast4,
+        addressLine: member.person.addressLine ?? null,
+        city: member.person.city ?? null,
+        province: member.person.province ?? null,
         createdAt: isoDateTime(member.person.createdAt),
         updatedAt: isoDateTime(member.person.updatedAt),
       },
@@ -747,18 +881,10 @@ class MembersService {
             createdAt: isoDateTime(initialContributionRow.created_at),
           }
         : null,
-      documents: documents
-        .filter((document) => !document.file?.deletedAt)
-        .map((document): MemberDocumentDto => ({
-          id: document.id,
-          documentType: document.documentType,
-          fileId: document.fileId,
-          fileName: document.file?.originalFilename ?? null,
-          contentType: document.file?.contentType ?? null,
-          byteSize: document.file?.byteSize ?? null,
-          classification: document.file?.classification ?? null,
-          createdAt: isoDateTime(document.createdAt),
-        })),
+      documents: documentDtos,
+      beneficiary,
+      planillaLuz:
+        documentDtos.find((document) => document.documentType === 'planilla_luz') ?? null,
       cedulaPdf: member.cedulaPdfPath
         ? {
             fileName: member.cedulaPdfName ?? 'cedula-identidad.pdf',
@@ -811,6 +937,15 @@ class MembersService {
         input.recommendedByMemberId,
       )
 
+      const representedByMemberId =
+        input.isSocio15Septiembre === false
+          ? await this.resolveRepresentative(
+              manager,
+              associationId,
+              input.representedByMemberId,
+            )
+          : null
+
       const person = await this.resolvePersonForCreate(manager, associationId, input)
       const contactSpecs = this.contactSpecsFrom(input)
 
@@ -821,6 +956,7 @@ class MembersService {
       const status = input.status ?? CoreMemberStatus.ACTIVE
       const joinedOn = input.joinedOn ?? todayIso()
       const memberCode = await this.nextMemberCode(manager, associationId)
+      const acceptedNow = new Date()
 
       const member = manager.create(Member, {
         associationId,
@@ -831,9 +967,19 @@ class MembersService {
         statusSince: dateAtStart(joinedOn),
         endedOn: TERMINAL_STATUSES.has(status) ? joinedOn : null,
         recommendedByMemberId,
+        isSocio15Septiembre: input.isSocio15Septiembre ?? null,
+        representedByMemberId,
+        authorizationAccepted: input.authorizationAccepted ?? false,
+        termsAccepted: input.termsAccepted ?? false,
+        authorizationAcceptedAt:
+          input.authorizationAccepted || input.termsAccepted ? acceptedNow : null,
       })
 
       await manager.save(member)
+
+      if (input.beneficiary) {
+        await this.saveBeneficiary(manager, member.id, input.beneficiary)
+      }
 
       await manager.save(
         manager.create(MemberStatusEvent, {
@@ -883,6 +1029,8 @@ class MembersService {
         status,
         joinedOn,
         recommendedByMemberId,
+        representedByMemberId,
+        isSocio15Septiembre: input.isSocio15Septiembre ?? null,
         contactKinds: [...new Set(contactSpecs.map((spec) => spec.kind))],
         initialAccounts,
         initialContribution,
@@ -904,6 +1052,13 @@ class MembersService {
         status: created.status,
         joinedOn: created.joinedOn,
         recommendedByMemberId: created.recommendedByMemberId,
+        representedByMemberId: created.representedByMemberId,
+        isSocio15Septiembre: created.isSocio15Septiembre,
+        beneficiary: input.beneficiary
+          ? { fullName: input.beneficiary.fullName, relationship: input.beneficiary.relationship ?? null }
+          : null,
+        authorizationAccepted: input.authorizationAccepted ?? false,
+        termsAccepted: input.termsAccepted ?? false,
         contactKinds: created.contactKinds,
         initialAccounts: created.initialAccounts,
         initialContribution: created.initialContribution,
@@ -1021,12 +1176,61 @@ class MembersService {
         replacePrimary: true,
       })
 
-      // Los cambios de persona/contactos no modifican columnas de `members`;
-      // se incrementa la versión para que el control optimista siga siendo útil.
+      let nextRepresentedByMemberId = member.representedByMemberId
+      if (input.isSocio15Septiembre === true) {
+        nextRepresentedByMemberId = null
+      } else if (
+        input.isSocio15Septiembre === false ||
+        input.representedByMemberId !== undefined
+      ) {
+        nextRepresentedByMemberId = await this.resolveRepresentative(
+          manager,
+          associationId,
+          input.representedByMemberId ?? member.representedByMemberId ?? undefined,
+          memberId,
+        )
+      }
+
+      const nextIsSocio15Septiembre =
+        input.isSocio15Septiembre !== undefined
+          ? input.isSocio15Septiembre
+          : member.isSocio15Septiembre
+      const nextAuthorizationAccepted =
+        input.authorizationAccepted ?? member.authorizationAccepted
+      const nextTermsAccepted = input.termsAccepted ?? member.termsAccepted
+      const nextAcceptedAt =
+        input.authorizationAccepted || input.termsAccepted
+          ? new Date()
+          : member.authorizationAcceptedAt
+
+      if (input.beneficiary) {
+        await this.saveBeneficiary(manager, memberId, input.beneficiary)
+      }
+
       await manager.query(
-        'UPDATE core.members SET version = version + 1, updated_at = now() WHERE id = $1',
-        [memberId],
+        `UPDATE core.members
+            SET is_socio_15_septiembre = $2,
+                represented_by_member_id = $3,
+                authorization_accepted = $4,
+                terms_accepted = $5,
+                authorization_accepted_at = $6,
+                version = version + 1,
+                updated_at = now()
+          WHERE id = $1`,
+        [
+          memberId,
+          nextIsSocio15Septiembre,
+          nextRepresentedByMemberId,
+          nextAuthorizationAccepted,
+          nextTermsAccepted,
+          nextAcceptedAt,
+        ],
       )
+      member.isSocio15Septiembre = nextIsSocio15Septiembre
+      member.representedByMemberId = nextRepresentedByMemberId
+      member.authorizationAccepted = nextAuthorizationAccepted
+      member.termsAccepted = nextTermsAccepted
+      member.authorizationAcceptedAt = nextAcceptedAt
       member.version += 1
       member.updatedAt = new Date()
 
@@ -1247,6 +1451,90 @@ class MembersService {
     }
 
     return recommender.id
+  }
+
+  private async resolveRepresentative(
+    manager: EntityManager,
+    associationId: string,
+    representedByMemberId: string | undefined,
+    selfMemberId?: string,
+  ): Promise<string> {
+    if (!representedByMemberId) {
+      throw new AppError(
+        422,
+        'REPRESENTATIVE_REQUIRED',
+        'Selecciona al socio que lo(a) representa.',
+        [
+          {
+            field: 'representedByMemberId',
+            message: 'Indica el socio de la asociación que representa al nuevo integrante.',
+          },
+        ],
+      )
+    }
+
+    if (selfMemberId && representedByMemberId === selfMemberId) {
+      throw new AppError(
+        422,
+        'REPRESENTATIVE_INVALID',
+        'Un socio no puede representarse a sí mismo.',
+        [
+          {
+            field: 'representedByMemberId',
+            message: 'Selecciona a otro socio del padrón como representante.',
+          },
+        ],
+      )
+    }
+
+    const representative = await manager.findOne(Member, {
+      where: { id: representedByMemberId, associationId },
+    })
+
+    if (!representative) {
+      throw new AppError(
+        422,
+        'REPRESENTATIVE_NOT_FOUND',
+        'El socio representante no existe en esta organización.',
+        [
+          {
+            field: 'representedByMemberId',
+            message: 'Selecciona un socio existente del padrón.',
+          },
+        ],
+      )
+    }
+
+    return representative.id
+  }
+
+  private async saveBeneficiary(
+    manager: EntityManager,
+    memberId: string,
+    input: NonNullable<CreateMemberInput['beneficiary']>,
+  ): Promise<void> {
+    const identityNumber = input.identityNumber.replace(/\D/g, '')
+    const fullName = input.fullName.trim()
+    const relationship = input.relationship?.trim() || null
+
+    await manager.query(
+      `INSERT INTO core.member_beneficiaries
+         (member_id, full_name, identity_ciphertext, identity_last4, relationship)
+       VALUES ($1::uuid, $2, $3, $4, $5)
+       ON CONFLICT (member_id) DO UPDATE
+         SET full_name = EXCLUDED.full_name,
+             identity_ciphertext = EXCLUDED.identity_ciphertext,
+             identity_last4 = EXCLUDED.identity_last4,
+             relationship = EXCLUDED.relationship,
+             updated_at = now()`,
+      [
+        memberId,
+        fullName,
+        encryptPii(identityNumber),
+        identityNumber.slice(-4),
+        relationship,
+      ],
+    )
   }
 
   /**
@@ -1641,6 +1929,25 @@ class MembersService {
 
     if (input.birthDate !== undefined) person.birthDate = input.birthDate
 
+    if (input.birthPlace !== undefined) {
+      person.birthPlace = optionalTextOrNull(input.birthPlace)
+    }
+    if (input.nationality !== undefined) {
+      person.nationality = optionalTextOrNull(input.nationality)
+    }
+    if (input.occupation !== undefined) {
+      person.occupation = optionalTextOrNull(input.occupation)
+    }
+    if (input.address !== undefined) {
+      person.addressLine = optionalTextOrNull(input.address)
+    }
+    if (input.city !== undefined) {
+      person.city = optionalTextOrNull(input.city)
+    }
+    if (input.province !== undefined) {
+      person.province = optionalTextOrNull(input.province)
+    }
+
     const requestedType =
       input.identityType !== undefined ? normalizeIdentityType(input.identityType) : undefined
     const effectiveType =
@@ -1942,8 +2249,18 @@ class MembersService {
       joinedOn: dateOnly(member.joinedOn),
       name: fullName(member.person),
       birthDate: member.person.birthDate ? dateOnly(member.person.birthDate) : null,
+      birthPlace: member.person.birthPlace ?? null,
+      nationality: member.person.nationality ?? null,
+      occupation: member.person.occupation ?? null,
+      addressLine: member.person.addressLine ?? null,
+      city: member.person.city ?? null,
+      province: member.person.province ?? null,
       identityType: member.person.identityType,
       identityLast4: member.person.identityLast4,
+      isSocio15Septiembre: member.isSocio15Septiembre,
+      representedByMemberId: member.representedByMemberId,
+      authorizationAccepted: member.authorizationAccepted,
+      termsAccepted: member.termsAccepted,
       contacts: contacts
         .map((contact) => ({
           kind: contact.kind,
@@ -2113,6 +2430,142 @@ class MembersService {
     input: UploadMemberDocumentInput,
     context: AuditContext,
   ): Promise<MemberDocumentDto> {
+    const encoded = input.contentBase64.replace(/^data:[^;]+;base64,/, '')
+    const buffer = Buffer.from(encoded, 'base64')
+    if (buffer.length === 0 || buffer.length > MAX_DOCUMENT_BYTES) {
+      throw new AppError(
+        422,
+        'DOCUMENT_SIZE_INVALID',
+        `El archivo debe tener entre 1 byte y ${(MAX_DOCUMENT_BYTES / 1024).toFixed(0)} KB.`,
+      )
+    }
+
+    return this.persistMemberDocument(
+      memberId,
+      associationId,
+      {
+        documentType: input.documentType,
+        fileName: input.fileName.trim(),
+        contentType: input.contentType,
+        buffer,
+      },
+      context,
+      {
+        maxBytes: MAX_DOCUMENT_BYTES,
+        replaceExisting: false,
+        eventType: 'member.document_uploaded',
+        reason: 'Carga de documento del expediente del socio',
+      },
+    )
+  }
+
+  /**
+   * Carga la planilla de luz del socio (PDF o imagen, hasta 5 MB) y la guarda
+   * como documento del expediente. Si ya existía una planilla activa, se
+   * reemplaza (soft-delete del archivo anterior).
+   */
+  async uploadPlanillaLuz(
+    memberId: string,
+    associationId: string,
+    input: UploadPlanillaLuzInput,
+    context: AuditContext,
+  ): Promise<MemberDocumentDto> {
+    const contentType = (input.contentType ?? '').trim().toLowerCase()
+    const originalName = path.basename((input.originalName ?? '').trim() || 'planilla-luz')
+    const allowedExtensions = PLANILLA_LUZ_MIME_TYPES[contentType]
+
+    if (!allowedExtensions) {
+      throw new AppError(
+        422,
+        'INVALID_DOCUMENT_TYPE',
+        'La planilla de luz debe ser un archivo PDF o una imagen (JPG, PNG o WEBP).',
+        [
+          {
+            field: 'file',
+            message: 'Formatos permitidos: PDF, JPG, JPEG, PNG o WEBP.',
+          },
+        ],
+      )
+    }
+
+    const lowerName = originalName.toLowerCase()
+    if (!allowedExtensions.some((extension) => lowerName.endsWith(extension))) {
+      throw new AppError(
+        422,
+        'INVALID_DOCUMENT_TYPE',
+        'La extensión del archivo no coincide con un PDF o imagen válida.',
+        [
+          {
+            field: 'file',
+            message: `Para ${contentType} usa extensión ${allowedExtensions.join(' o ')}.`,
+          },
+        ],
+      )
+    }
+
+    if (!input.buffer || input.buffer.length === 0) {
+      throw new AppError(422, 'DOCUMENT_EMPTY', 'El archivo de la planilla de luz está vacío.')
+    }
+
+    if (input.buffer.length > MAX_PLANILLA_LUZ_BYTES || input.size > MAX_PLANILLA_LUZ_BYTES) {
+      throw new AppError(
+        413,
+        'FILE_TOO_LARGE',
+        'La planilla de luz no puede superar los 5 MB.',
+      )
+    }
+
+    if (!isValidPlanillaLuzSignature(contentType, input.buffer)) {
+      throw new AppError(
+        422,
+        'INVALID_DOCUMENT_CONTENT',
+        'El archivo no tiene una estructura válida de PDF o imagen.',
+      )
+    }
+
+    const sanitizedName =
+      originalName
+        .replace(/[^a-zA-Z0-9._()\- ]+/g, '_')
+        .replace(/\s+/g, ' ')
+        .slice(-240)
+        .trim() || 'planilla-luz'
+
+    return this.persistMemberDocument(
+      memberId,
+      associationId,
+      {
+        documentType: 'planilla_luz',
+        fileName: sanitizedName,
+        contentType,
+        buffer: input.buffer,
+      },
+      context,
+      {
+        maxBytes: MAX_PLANILLA_LUZ_BYTES,
+        replaceExisting: true,
+        eventType: 'member.planilla_luz_uploaded',
+        reason: 'Carga de la planilla de luz del socio',
+      },
+    )
+  }
+
+  private async persistMemberDocument(
+    memberId: string,
+    associationId: string,
+    input: {
+      documentType: string
+      fileName: string
+      contentType: string
+      buffer: Buffer
+    },
+    context: AuditContext,
+    options: {
+      maxBytes: number
+      replaceExisting: boolean
+      eventType: string
+      reason: string
+    },
+  ): Promise<MemberDocumentDto> {
     const memberRows = await AppDataSource.query<Array<{ id: string }>>(
       `SELECT id FROM core.members WHERE id = $1 AND association_id = $2`,
       [memberId, associationId],
@@ -2121,13 +2574,12 @@ class MembersService {
       throw new AppError(404, 'MEMBER_NOT_FOUND', 'El socio no existe en esta organización.')
     }
 
-    const encoded = input.contentBase64.replace(/^data:[^;]+;base64,/, '')
-    const buffer = Buffer.from(encoded, 'base64')
-    if (buffer.length === 0 || buffer.length > MAX_DOCUMENT_BYTES) {
+    const buffer = input.buffer
+    if (buffer.length === 0 || buffer.length > options.maxBytes) {
       throw new AppError(
         422,
         'DOCUMENT_SIZE_INVALID',
-        `El archivo debe tener entre 1 byte y ${(MAX_DOCUMENT_BYTES / 1024).toFixed(0)} KB.`,
+        `El archivo debe tener entre 1 byte y ${(options.maxBytes / 1024).toFixed(0)} KB.`,
       )
     }
 
@@ -2146,53 +2598,72 @@ class MembersService {
     retention.setUTCFullYear(retention.getUTCFullYear() + 7)
     const retentionUntil = retention.toISOString().slice(0, 10)
 
-    const created = await AppDataSource.transaction(async (manager) => {
-      const files = await manager.query<Array<{ id: string }>>(
-        `INSERT INTO documents.files
-           (association_id, owner_member_id, uploaded_by, object_key,
-            original_filename, content_type, byte_size, sha256,
-            classification, malware_scan_status, retention_until)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'confidential', 'clean', $9)
-         RETURNING id`,
-        [
-          associationId,
-          memberId,
-          context.actorUserId,
-          objectKey,
-          input.fileName.trim(),
-          input.contentType,
-          String(buffer.length),
-          sha256,
-          retentionUntil,
-        ],
-      )
-      const fileId = files[0]!.id
+    let created: MemberDocumentDto
+    try {
+      created = await AppDataSource.transaction(async (manager) => {
+        if (options.replaceExisting) {
+          await manager.query(
+            `UPDATE documents.files file
+                SET deleted_at = now()
+               FROM core.member_documents document
+              WHERE document.file_id = file.id
+                AND document.member_id = $1
+                AND document.document_type = $2
+                AND file.deleted_at IS NULL`,
+            [memberId, input.documentType],
+          )
+        }
 
-      const documents = await manager.query<Array<{ id: string; created_at: string }>>(
-        `INSERT INTO core.member_documents (member_id, file_id, document_type)
-         VALUES ($1, $2, $3)
-         RETURNING id, created_at`,
-        [memberId, fileId, input.documentType],
-      )
-      const document = documents[0]!
+        const files = await manager.query<Array<{ id: string }>>(
+          `INSERT INTO documents.files
+             (association_id, owner_member_id, uploaded_by, object_key,
+              original_filename, content_type, byte_size, sha256,
+              classification, malware_scan_status, retention_until)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'confidential', 'clean', $9)
+           RETURNING id`,
+          [
+            associationId,
+            memberId,
+            context.actorUserId,
+            objectKey,
+            input.fileName,
+            input.contentType,
+            String(buffer.length),
+            sha256,
+            retentionUntil,
+          ],
+        )
+        const fileId = files[0]!.id
 
-      return {
-        id: document.id,
-        documentType: input.documentType,
-        fileId,
-        fileName: input.fileName.trim(),
-        contentType: input.contentType,
-        byteSize: String(buffer.length),
-        classification: 'confidential',
-        createdAt: isoDateTime(document.created_at),
-      } satisfies MemberDocumentDto
-    })
+        const documents = await manager.query<Array<{ id: string; created_at: string }>>(
+          `INSERT INTO core.member_documents (member_id, file_id, document_type)
+           VALUES ($1, $2, $3)
+           RETURNING id, created_at`,
+          [memberId, fileId, input.documentType],
+        )
+        const document = documents[0]!
+
+        return {
+          id: document.id,
+          documentType: input.documentType,
+          fileId,
+          fileName: input.fileName,
+          contentType: input.contentType,
+          byteSize: String(buffer.length),
+          classification: 'confidential',
+          createdAt: isoDateTime(document.created_at),
+        } satisfies MemberDocumentDto
+      })
+    } catch (error) {
+      await fs.unlink(absolutePath).catch(() => undefined)
+      throw error
+    }
 
     await auditService.record({
       associationId,
       actorUserId: context.actorUserId,
       actorRoles: context.actorRoles,
-      eventType: 'member.document_uploaded',
+      eventType: options.eventType,
       entitySchema: 'core',
       entityTable: 'member_documents',
       entityId: created.id,
@@ -2204,7 +2675,7 @@ class MembersService {
         contentType: created.contentType,
         byteSize: created.byteSize,
       },
-      reason: 'Carga de documento del expediente del socio',
+      reason: options.reason,
       requestId: context.requestId,
       ipAddress: context.ipAddress,
       userAgent: context.userAgent,
