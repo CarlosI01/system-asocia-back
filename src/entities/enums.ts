@@ -47,6 +47,11 @@ export enum CreditApplicationStatus {
   APROBADO_COMITE = 'aprobado_comite',
   APROBADO_PRESIDENCIA = 'aprobado_presidencia',
   DESEMBOLSADO = 'desembolsado',
+  RECIBIDA_COMITE = 'recibida_comite',
+  EN_REVISION_GERENCIA = 'en_revision_gerencia',
+  APROBADA_GERENCIA = 'aprobada_gerencia',
+  RECHAZADA_COMITE = 'rechazada_comite',
+  RECHAZADA_GERENCIA = 'rechazada_gerencia',
 }
 
 export enum CreditInstallmentStatus {

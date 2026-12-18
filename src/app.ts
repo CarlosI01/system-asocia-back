@@ -102,6 +102,10 @@ export function createApp() {
       exposedHeaders: ['X-Request-Id', 'X-Password-Reset-Token'],
     }),
   )
+  // La recepción en Ventanilla envía los tres documentos del checklist
+  // (PDF/imagen) en una sola solicitud; se permite un límite mayor solo en
+  // esa ruta sin relajar el límite general de la API.
+  app.use(`${env.API_PREFIX}/credit/window`, express.json({ limit: '8mb' }))
   app.use(express.json({ limit: env.BODY_LIMIT }))
   app.use(express.urlencoded({ extended: false, limit: env.BODY_LIMIT }))
 

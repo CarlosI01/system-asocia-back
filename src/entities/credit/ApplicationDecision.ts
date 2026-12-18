@@ -25,6 +25,9 @@ export class ApplicationDecision {
   @Column({ name: 'stage', type: 'varchar', length: 20, default: 'legacy' })
   stage!: string
 
+  @Column({ name: 'actor_role', type: 'varchar', length: 80, nullable: true })
+  actorRole!: string | null
+
   @Column({ name: 'amount_approved', type: 'numeric', precision: 18, scale: 2, nullable: true })
   amountApproved!: string | null
 

@@ -10,6 +10,7 @@ import { auditContextFrom } from '../audit/audit.context'
 import {
   accrualSimulationSchema,
   committeeDecisionSchema,
+  committeeReviewSchema,
   createApplicationSchema,
   createExtensionRequestSchema,
   createPolicySchema,
@@ -22,9 +23,11 @@ import {
   listExtensionRequestsQuerySchema,
   listLoansQuerySchema,
   loanPaymentSchema,
+  managementReviewSchema,
   parseCreditInput,
   policyStatusSchema,
   presidencyDecisionSchema,
+  receiveWindowApplicationSchema,
   recommendationSchema,
   registerApplicationDocumentSchema,
   requestDocumentsSchema,
@@ -33,6 +36,9 @@ import {
   updatePolicySchema,
   type AccrualSimulationInput,
   type CommitteeDecisionInput,
+  type CommitteeReviewInput,
+  type ManagementReviewInput,
+  type ReceiveWindowApplicationInput,
   type CreateApplicationInput,
   type CreateExtensionRequestInput,
   type CreatePolicyInput,
@@ -173,6 +179,68 @@ export const creditController = {
   }),
 
   // ----------------------------- Solicitudes -----------------------------
+
+  // Flujo administrativo Ventanilla → Comité → Gerencia/Desembolso
+
+  listWindowMembers: asyncHandler(async (req, res) => {
+    const data = await creditService.listWindowMembers(associationIdFrom(req))
+    res.status(200).json({ data, traceId: req.traceId })
+  }),
+
+  receiveWindowApplication: asyncHandler(async (req, res) => {
+    const input = parseCreditInput(
+      receiveWindowApplicationSchema,
+      req.body,
+    ) as ReceiveWindowApplicationInput
+    const data = await creditService.receiveWindowApplication(
+      associationIdFrom(req),
+      input,
+      auditContextFrom(req),
+    )
+
+    res.status(201).json({ data, traceId: req.traceId })
+  }),
+
+  listWindowApplications: asyncHandler(async (req, res) => {
+    const query = parseCreditInput(listApplicationsQuerySchema, req.query) as ListApplicationsQuery
+    const result = await creditService.listWindowApplications(associationIdFrom(req), query)
+
+    res.status(200).json({ data: result.data, meta: result.meta, traceId: req.traceId })
+  }),
+
+  listCommitteeApplications: asyncHandler(async (req, res) => {
+    const data = await creditService.listCommitteeApplications(associationIdFrom(req))
+    res.status(200).json({ data, traceId: req.traceId })
+  }),
+
+  committeeReview: asyncHandler(async (req, res) => {
+    const input = parseCreditInput(committeeReviewSchema, req.body) as CommitteeReviewInput
+    const data = await creditService.committeeReview(
+      associationIdFrom(req),
+      idFrom(req, 'applicationId'),
+      input,
+      auditContextFrom(req),
+    )
+
+    res.status(200).json({ data, traceId: req.traceId })
+  }),
+
+  listManagementApplications: asyncHandler(async (req, res) => {
+    const data = await creditService.listManagementApplications(associationIdFrom(req))
+    res.status(200).json({ data, traceId: req.traceId })
+  }),
+
+  managementReview: asyncHandler(async (req, res) => {
+    const input = parseCreditInput(managementReviewSchema, req.body) as ManagementReviewInput
+    const data = await creditService.managementReview(
+      associationIdFrom(req),
+      idFrom(req, 'applicationId'),
+      input,
+      auditContextFrom(req),
+    )
+
+    res.status(200).json({ data, traceId: req.traceId })
+  }),
 
   listApplications: asyncHandler(async (req, res) => {
     const query = parseCreditInput(listApplicationsQuerySchema, req.query) as ListApplicationsQuery
@@ -522,6 +590,9 @@ export const creditSchemas = {
   decisionSchema,
   committeeDecisionSchema,
   presidencyDecisionSchema,
+  receiveWindowApplicationSchema,
+  committeeReviewSchema,
+  managementReviewSchema,
   registerApplicationDocumentSchema,
   createExtensionRequestSchema,
   reviewExtensionRequestSchema,

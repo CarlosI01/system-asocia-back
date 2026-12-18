@@ -67,6 +67,9 @@ export class Loan {
   @Column({ name: 'status', type: 'enum', enum: CreditLoanStatus, enumName: 'credit.loan_status' })
   status!: CreditLoanStatus
 
+  @Column({ name: 'modalidad_pago', type: 'varchar', length: 30, default: 'CAPITAL_MAS_INTERES' })
+  modalidadPago!: string
+
   @Column({ name: 'disbursed_on', type: 'date', nullable: true })
   disbursedOn!: string | null
 

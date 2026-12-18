@@ -5,6 +5,7 @@ import { moneyToCents, PAYMENT_METHODS } from '../finance/finance.constants'
 import {
   AMORTIZATION_METHODS,
   PAYMENT_FREQUENCIES,
+  PAYMENT_MODALITIES,
   RATE_CONVENTIONS,
   RATE_PERIODS,
 } from './credit.constants'
@@ -92,7 +93,8 @@ const policyObjectSchema = z
     maxActiveLoans: z.coerce.number().int().min(1).max(20).default(1),
 
     minAmount: moneyAmountSchema,
-    maxAmount: moneyAmountSchema,
+    maxAmount: z.union([moneyAmountSchema, z.null()]),
+    modalidadPago: z.enum(PAYMENT_MODALITIES).default('CAPITAL_MAS_INTERES'),
     minTermMonths: z.coerce.number().int().min(1).max(600),
     maxTermMonths: z.coerce.number().int().min(1).max(600),
     allowedTermMonths: allowedTermMonthsSchema,
@@ -126,10 +128,15 @@ const policyObjectSchema = z
   .strict()
 
 export const createPolicySchema = policyObjectSchema
-  .refine((value) => moneyToCents(value.maxAmount) >= moneyToCents(value.minAmount), {
-    message: 'El monto máximo debe ser mayor o igual al mínimo.',
-    path: ['maxAmount'],
-  })
+  .refine(
+    (value) =>
+      value.maxAmount === null ||
+      moneyToCents(value.maxAmount) >= moneyToCents(value.minAmount),
+    {
+      message: 'El monto máximo debe ser mayor o igual al mínimo (o quedar vacío para sin límite).',
+      path: ['maxAmount'],
+    },
+  )
   .refine((value) => value.maxTermMonths >= value.minTermMonths, {
     message: 'El plazo máximo debe ser mayor o igual al mínimo.',
     path: ['maxTermMonths'],
@@ -156,9 +163,10 @@ export const updatePolicySchema = policyObjectSchema
     (value) =>
       value.minAmount === undefined ||
       value.maxAmount === undefined ||
+      value.maxAmount === null ||
       moneyToCents(value.maxAmount) >= moneyToCents(value.minAmount),
     {
-      message: 'El monto máximo debe ser mayor o igual al mínimo.',
+      message: 'El monto máximo debe ser mayor o igual al mínimo (o quedar vacío para sin límite).',
       path: ['maxAmount'],
     },
   )
@@ -273,10 +281,89 @@ export const CREDIT_CHECKLIST_TYPES = [
 export type CreditChecklistType = (typeof CREDIT_CHECKLIST_TYPES)[number]
 
 export const CREDIT_CHECKLIST_LABELS: Record<CreditChecklistType, string> = {
-  solicitud_credito: 'Solicitud de crédito',
-  cedula: 'Copia de Cédula',
+  solicitud_credito: 'Solicitud firmada',
+  cedula: 'Copia de cédula',
   planilla_luz: 'Planilla de luz',
 }
+
+const windowChecklistDocumentSchema = z
+  .object({
+    documentType: z.enum(CREDIT_CHECKLIST_TYPES),
+    fileName: z.string().trim().min(3).max(255),
+    contentType: z.enum(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
+    contentBase64: z.string().trim().min(16).max(1_500_000),
+  })
+  .strict()
+
+/**
+ * Recepción de una solicitud física en Ventanilla. Valida el checklist
+ * documental completo (Solicitud firmada, Copia de cédula y Planilla de luz en
+ * PDF/imagen) y crea la solicitud directamente en estado `recibida_comite`.
+ */
+export const receiveWindowApplicationSchema = z
+  .object({
+    memberId: z.string().uuid('El identificador del socio debe ser un UUID válido.'),
+    productId: z.string().uuid('El identificador del producto debe ser un UUID válido.'),
+    amount: moneyAmountSchema,
+    termMonths: z.coerce.number().int().min(1).max(600),
+    modalidadPago: z.enum(PAYMENT_MODALITIES),
+    purpose: z.string().trim().min(3).max(1000),
+    checklist: z.array(windowChecklistDocumentSchema).max(3),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    for (const type of CREDIT_CHECKLIST_TYPES) {
+      const count = value.checklist.filter((document) => document.documentType === type).length
+      if (count === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['checklist'],
+          message: `Falta el documento obligatorio: ${CREDIT_CHECKLIST_LABELS[type]}.`,
+        })
+      }
+      if (count > 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['checklist'],
+          message: `El documento ${CREDIT_CHECKLIST_LABELS[type]} está repetido.`,
+        })
+      }
+    }
+  })
+
+export const committeeReviewSchema = z
+  .object({
+    decision: z.enum(['approve', 'reject']),
+    observation: z.string().trim().max(2000).optional().or(z.literal('')),
+    amountApproved: moneyAmountSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.decision === 'reject' && (value.observation?.trim().length ?? 0) < 3) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['observation'],
+        message: 'Para rechazar en Comité debes registrar el motivo (mínimo 3 caracteres).',
+      })
+    }
+  })
+
+export const managementReviewSchema = z
+  .object({
+    decision: z.enum(['approve', 'reject']),
+    observation: z.string().trim().max(2000).optional().or(z.literal('')),
+    amountApproved: moneyAmountSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.decision === 'reject' && (value.observation?.trim().length ?? 0) < 3) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['observation'],
+        message: 'Para rechazar en Gerencia debes registrar el motivo (mínimo 3 caracteres).',
+      })
+    }
+  })
 
 const base64DocumentSchema = z
   .object({
@@ -432,6 +519,9 @@ export type AccrualSimulationInput = z.infer<typeof accrualSimulationSchema>
 export type RegisterApplicationDocumentInput = z.infer<typeof registerApplicationDocumentSchema>
 export type CommitteeDecisionInput = z.infer<typeof committeeDecisionSchema>
 export type PresidencyDecisionInput = z.infer<typeof presidencyDecisionSchema>
+export type ReceiveWindowApplicationInput = z.infer<typeof receiveWindowApplicationSchema>
+export type CommitteeReviewInput = z.infer<typeof committeeReviewSchema>
+export type ManagementReviewInput = z.infer<typeof managementReviewSchema>
 export type CreateExtensionRequestInput = z.infer<typeof createExtensionRequestSchema>
 export type ReviewExtensionRequestInput = z.infer<typeof reviewExtensionRequestSchema>
 export type ListExtensionRequestsQuery = z.infer<typeof listExtensionRequestsQuerySchema>

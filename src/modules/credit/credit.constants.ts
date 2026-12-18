@@ -22,6 +22,14 @@ export type RateConvention = (typeof RATE_CONVENTIONS)[number]
 export const PAYMENT_FREQUENCIES = [1, 2, 3, 6, 12] as const
 export type PaymentFrequency = (typeof PAYMENT_FREQUENCIES)[number]
 
+/** Modalidad de pago del crédito definida en el catálogo y la solicitud. */
+export const PAYMENT_MODALITIES = ['CAPITAL_MAS_INTERES', 'SOLO_INTERES'] as const
+export type PaymentModality = (typeof PAYMENT_MODALITIES)[number]
+
+export function modalityAmortizationMethod(modality: string): AmortizationMethod {
+  return modality === 'SOLO_INTERES' ? 'simple_interest' : 'french'
+}
+
 export const CREDIT_ACCOUNT_CODES = {
   receivable: 'LOAN-RECEIVABLE',
   interestReceivable: 'LOAN-INT-RECV',

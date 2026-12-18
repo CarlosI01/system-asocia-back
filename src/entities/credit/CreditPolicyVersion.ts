@@ -48,8 +48,11 @@ export class CreditPolicyVersion {
   @Column({ name: 'min_amount', type: 'numeric', precision: 18, scale: 2 })
   minAmount!: string
 
-  @Column({ name: 'max_amount', type: 'numeric', precision: 18, scale: 2 })
-  maxAmount!: string
+  @Column({ name: 'max_amount', type: 'numeric', precision: 18, scale: 2, nullable: true })
+  maxAmount!: string | null
+
+  @Column({ name: 'modalidad_pago', type: 'varchar', length: 30, default: 'CAPITAL_MAS_INTERES' })
+  modalidadPago!: string
 
   @Column({ name: 'min_term_months', type: 'int' })
   minTermMonths!: number

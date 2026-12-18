@@ -47,6 +47,9 @@ export class LoanApplication {
   @Column({ name: 'status', type: 'enum', enum: CreditApplicationStatus, enumName: 'credit.application_status' })
   status!: CreditApplicationStatus
 
+  @Column({ name: 'modalidad_pago', type: 'varchar', length: 30, default: 'CAPITAL_MAS_INTERES' })
+  modalidadPago!: string
+
   @Column({ name: 'recommended_amount', type: 'numeric', precision: 18, scale: 2, nullable: true })
   recommendedAmount!: string | null
 

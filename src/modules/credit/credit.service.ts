@@ -31,7 +31,7 @@ import {
   FinancePaymentStatus,
 } from '../../entities/enums'
 import { AppError } from '../../utils/AppError'
-import { hmacHex } from '../../utils/crypto'
+import { decryptPii, hmacHex } from '../../utils/crypto'
 import { auditService } from '../audit/audit.service'
 import type { AuditContext } from '../audit/audit.context'
 import { notificationsService } from '../notifications/notifications.dispatch'
@@ -61,6 +61,7 @@ import {
   buildSchedule,
   CREDIT_ACCOUNT_CODES,
   fullMonthsBetween,
+  modalityAmortizationMethod,
   periodicRateFor,
   principalFromPaymentCapacity,
 } from './credit.constants'
@@ -69,6 +70,9 @@ import {
   CREDIT_CHECKLIST_TYPES,
   type AccrualSimulationInput,
   type CommitteeDecisionInput,
+  type CommitteeReviewInput,
+  type ManagementReviewInput,
+  type ReceiveWindowApplicationInput,
   type CreateApplicationInput,
   type CreateExtensionRequestInput,
   type CreatePolicyInput,
@@ -107,7 +111,8 @@ type PolicyRow = {
   max_missed_contribution_periods: number
   max_active_loans: number
   min_amount: string
-  max_amount: string
+  max_amount: string | null
+  modalidad_pago: string
   min_term_months: number
   max_term_months: number
   allowed_term_months: unknown
@@ -166,7 +171,8 @@ type PolicySnapshot = {
   maxMissedContributionPeriods: number
   maxActiveLoans: number
   minAmount: string
-  maxAmount: string
+  maxAmount: string | null
+  modalidadPago: string
   minTermMonths: number
   maxTermMonths: number
   interestRatePercent: string
@@ -217,7 +223,7 @@ type EligibilityResult = {
     periods: number
   }
   limits: {
-    policyMaximum: string
+    policyMaximum: string | null
     bySavings: string | null
     byCapacity: string | null
     byHistory: string | null
@@ -243,6 +249,7 @@ type ApplicationRow = {
   expenses_monthly: string | null
   debts_monthly: string | null
   status: CreditApplicationStatus
+  modalidad_pago: string
   recommended_amount: string | null
   eligible_maximum_snapshot: string | null
   public_observations: string | null
@@ -279,6 +286,7 @@ type LoanRow = {
   payment_frequency_months: number
   term_months: number
   status: CreditLoanStatus
+  modalidad_pago: string
   disbursed_on: string | null
   maturity_on: string | null
   schedule_version: number
@@ -353,6 +361,14 @@ type ReceiptRow = {
   entry_description: string | null
   loan_id: string | null
   loan_number: string | null
+}
+
+function actorRoleFromContext(context: AuditContext): string | null {
+  const roles = context.actorRoles
+    .map((role) => role.trim())
+    .filter(Boolean)
+    .sort()
+  return roles.length > 0 ? roles.join(',').slice(0, 80) : null
 }
 
 const ALLOWED_MEMBER_STATUSES = new Set<CoreMemberStatus>([CoreMemberStatus.ACTIVE])
@@ -539,7 +555,8 @@ function policySnapshot(row: PolicyRow): PolicySnapshot {
     maxMissedContributionPeriods: row.max_missed_contribution_periods,
     maxActiveLoans: row.max_active_loans,
     minAmount: money(row.min_amount),
-    maxAmount: money(row.max_amount),
+    maxAmount: row.max_amount === null ? null : money(row.max_amount),
+    modalidadPago: row.modalidad_pago,
     minTermMonths: row.min_term_months,
     maxTermMonths: row.max_term_months,
     interestRatePercent: row.interest_rate_percent,
@@ -1082,14 +1099,26 @@ class CreditService {
         : creditHistory === 'late'
           ? Number(policy.late_history_limit_ratio)
           : 1
-    const maxByHistory = policy.limit_by_history
-      ? Math.round(moneyToCents(policy.max_amount) * historyFactor)
-      : null
+    const policyMaximumCents =
+      policy.max_amount === null ? null : moneyToCents(policy.max_amount)
+    const maxByHistory =
+      policy.limit_by_history && policyMaximumCents !== null
+        ? Math.round(policyMaximumCents * historyFactor)
+        : null
 
-    const policyMaximumCents = moneyToCents(policy.max_amount)
-    let finalMaximumCents = policyMaximumCents
+    let finalMaximumCents: number | null = policyMaximumCents
     for (const limit of [maxBySavings, maxByCapacity, maxByHistory]) {
-      if (limit !== null) finalMaximumCents = Math.min(finalMaximumCents, limit)
+      if (limit !== null) {
+        finalMaximumCents = finalMaximumCents === null ? limit : Math.min(finalMaximumCents, limit)
+      }
+    }
+    if (finalMaximumCents === null) {
+      // Política sin tope máximo ni límites adicionales: el monto solicitado
+      // (o el mínimo de la política) marca la referencia de elegibilidad.
+      finalMaximumCents = Math.max(
+        input.amount ? moneyToCents(input.amount) : 0,
+        moneyToCents(policy.min_amount),
+      )
     }
     finalMaximumCents = Math.max(finalMaximumCents, 0)
 
@@ -1292,7 +1321,7 @@ class CreditService {
         periods,
       },
       limits: {
-        policyMaximum: money(policy.max_amount),
+        policyMaximum: policy.max_amount === null ? null : money(policy.max_amount),
         bySavings: maxBySavings === null ? null : centsToMoney(maxBySavings),
         byCapacity: maxByCapacity === null ? null : centsToMoney(maxByCapacity),
         byHistory: maxByHistory === null ? null : centsToMoney(maxByHistory),
@@ -1381,8 +1410,16 @@ class CreditService {
       throw new AppError(404, 'CREDIT_APPLICATION_NOT_FOUND', 'La solicitud no existe.')
     }
 
-    const [evaluations, recommendations, decisions, events, documentRequests, documents] =
-      await Promise.all([
+    const [
+      evaluations,
+      recommendations,
+      decisions,
+      events,
+      documentRequests,
+      documents,
+      memberPhone,
+      loans,
+    ] = await Promise.all([
         AppDataSource.query<
           Array<{
             id: string
@@ -1421,15 +1458,23 @@ class CreditService {
           Array<{
             id: string
             decision: string
+            stage: string
+            actor_role: string | null
             amount_approved: string | null
             reason: string
             decided_at: Date | string
+            actor_name: string | null
           }>
         >(
-          `SELECT id, decision, amount_approved::text AS amount_approved, reason, decided_at
-             FROM credit.application_decisions
-            WHERE application_id = $1
-            ORDER BY decided_at DESC`,
+          `SELECT decision.id, decision.decision, decision.stage, decision.actor_role,
+                  decision.amount_approved::text AS amount_approved, decision.reason,
+                  decision.decided_at,
+                  NULLIF(TRIM(CONCAT(person.given_names, ' ', person.family_names)), '') AS actor_name
+             FROM credit.application_decisions decision
+             LEFT JOIN auth.users actor ON actor.id = decision.decided_by
+             LEFT JOIN core.persons person ON person.id = actor.person_id
+            WHERE decision.application_id = $1
+            ORDER BY decision.decided_at DESC`,
           [applicationId],
         ),
         AppDataSource.query<
@@ -1438,14 +1483,20 @@ class CreditService {
             from_status: string | null
             to_status: string
             action: string
+            actor_role: string | null
             public_note: string | null
             occurred_at: Date | string
+            actor_name: string | null
           }>
         >(
-          `SELECT id, from_status, to_status, action, public_note, occurred_at
-             FROM credit.application_status_events
-            WHERE application_id = $1
-            ORDER BY occurred_at ASC`,
+          `SELECT event.id, event.from_status, event.to_status, event.action, event.actor_role,
+                  event.public_note, event.occurred_at,
+                  NULLIF(TRIM(CONCAT(person.given_names, ' ', person.family_names)), '') AS actor_name
+             FROM credit.application_status_events event
+             LEFT JOIN auth.users actor ON actor.id = event.actor_user_id
+             LEFT JOIN core.persons person ON person.id = actor.person_id
+            WHERE event.application_id = $1
+            ORDER BY event.occurred_at ASC`,
           [applicationId],
         ),
         AppDataSource.query<
@@ -1482,6 +1533,31 @@ class CreditService {
              FROM credit.application_documents
             WHERE application_id = $1
             ORDER BY registered_at ASC, id ASC`,
+          [applicationId],
+        ),
+        this.loadMemberPhone(AppDataSource.manager, row.member_id),
+        AppDataSource.query<
+          Array<{
+            id: string
+            loan_number: string
+            status: string
+            modalidad_pago: string
+            disbursed_on: Date | string | null
+            maturity_on: Date | string | null
+            amortization_method: string
+            principal_original: string
+            principal_outstanding: string
+            interest_outstanding: string
+          }>
+        >(
+          `SELECT loan.id, loan.loan_number, loan.status, loan.modalidad_pago,
+                  loan.disbursed_on, loan.maturity_on, loan.amortization_method,
+                  loan.principal_original::text AS principal_original,
+                  loan.principal_outstanding::text AS principal_outstanding,
+                  loan.interest_outstanding::text AS interest_outstanding
+             FROM credit.loans loan
+            WHERE loan.application_id = $1
+            LIMIT 1`,
           [applicationId],
         ),
       ])
@@ -1533,9 +1609,13 @@ class CreditService {
         reason: item.reason,
         recommendedAt: isoDateTime(item.recommended_at),
       })),
+      memberPhone: memberPhone ?? null,
       decisions: decisions.map((item) => ({
         id: item.id,
         decision: item.decision,
+        stage: item.stage,
+        actorRole: item.actor_role,
+        actorName: item.actor_name,
         amountApproved: amountValue(item.amount_approved),
         reason: item.reason,
         decidedAt: isoDateTime(item.decided_at),
@@ -1545,9 +1625,29 @@ class CreditService {
         fromStatus: item.from_status,
         toStatus: item.to_status,
         action: item.action,
+        actorRole: item.actor_role,
+        actorName: item.actor_name,
         note: item.public_note,
         occurredAt: isoDateTime(item.occurred_at),
       })),
+      loan: loans[0]
+        ? {
+            id: loans[0].id,
+            loanNumber: loans[0].loan_number,
+            status: loans[0].status,
+            modalidadPago: loans[0].modalidad_pago,
+            disbursedOn: loans[0].disbursed_on ? dateOnly(loans[0].disbursed_on) : null,
+            maturityOn: loans[0].maturity_on ? dateOnly(loans[0].maturity_on) : null,
+            amortizationMethod: loans[0].amortization_method,
+            principalOriginal: money(loans[0].principal_original),
+            principalOutstanding: money(loans[0].principal_outstanding),
+            interestOutstanding: money(loans[0].interest_outstanding),
+            totalOutstanding: centsToMoney(
+              moneyToCents(loans[0].principal_outstanding) +
+                moneyToCents(loans[0].interest_outstanding),
+            ),
+          }
+        : null,
       documentRequests: documentRequests.map((item) => ({
         id: item.id,
         documentType: item.document_type,
@@ -1676,6 +1776,839 @@ class CreditService {
     })
 
     return this.getApplication(associationId, applicationId)
+  }
+
+  // -----------------------------------------------------------------------
+  // Flujo administrativo: Ventanilla → Comité/Mesa → Gerencia/Desembolso
+  // -----------------------------------------------------------------------
+
+  private async loadMemberPhone(
+    manager: EntityManager,
+    memberId: string,
+  ): Promise<string | null> {
+    const rows = await manager.query<Array<{ value_ciphertext: Buffer | null }>>(
+      `SELECT contact.value_ciphertext
+         FROM core.members member
+         INNER JOIN core.person_contacts contact ON contact.person_id = member.person_id
+        WHERE member.id = $1
+          AND contact.kind IN ('phone', 'mobile')
+        ORDER BY contact.is_primary DESC, contact.created_at ASC
+        LIMIT 1`,
+      [memberId],
+    )
+    const cipher = rows[0]?.value_ciphertext
+    if (!cipher) return null
+    try {
+      return decryptPii(Buffer.isBuffer(cipher) ? cipher : Buffer.from(cipher))
+    } catch {
+      return null
+    }
+  }
+
+  private async loadLatestPolicyForProduct(
+    manager: EntityManager,
+    productId: string,
+    associationId: string,
+  ): Promise<PolicyRow | null> {
+    const rows = await manager.query<PolicyRow[]>(
+      `SELECT version.*,
+              product.code AS product_code,
+              product.name AS product_name,
+              product.description AS product_description,
+              product.active AS product_active
+         FROM credit.credit_policy_versions version
+         INNER JOIN credit.credit_products product ON product.id = version.product_id
+        WHERE version.product_id = $1 AND product.association_id = $2
+        ORDER BY (
+          version.effective_from <= CURRENT_DATE
+          AND (version.effective_to IS NULL OR version.effective_to >= CURRENT_DATE)
+        ) DESC, version.version DESC
+        LIMIT 1`,
+      [productId, associationId],
+    )
+    return rows[0] ?? null
+  }
+
+  private async decisionsForApplications(applicationIds: string[]) {
+    const map = new Map<
+      string,
+      Array<{
+        id: string
+        applicationId: string
+        decision: string
+        stage: string
+        actorRole: string | null
+        actorName: string | null
+        amountApproved: string | null
+        reason: string
+        decidedAt: string | null
+      }>
+    >()
+    if (applicationIds.length === 0) return map
+
+    const rows = await AppDataSource.query<
+      Array<{
+        id: string
+        application_id: string
+        decision: string
+        stage: string
+        actor_role: string | null
+        actor_name: string | null
+        amount_approved: string | null
+        reason: string
+        decided_at: Date | string
+      }>
+    >(
+      `SELECT decision.id, decision.application_id, decision.decision, decision.stage,
+              decision.actor_role, decision.amount_approved::text AS amount_approved,
+              decision.reason, decision.decided_at,
+              NULLIF(TRIM(CONCAT(person.given_names, ' ', person.family_names)), '') AS actor_name
+         FROM credit.application_decisions decision
+         LEFT JOIN auth.users actor ON actor.id = decision.decided_by
+         LEFT JOIN core.persons person ON person.id = actor.person_id
+        WHERE decision.application_id = ANY($1::uuid[])
+        ORDER BY decision.decided_at DESC`,
+      [applicationIds],
+    )
+
+    for (const row of rows) {
+      const list = map.get(row.application_id) ?? []
+      list.push({
+        id: row.id,
+        applicationId: row.application_id,
+        decision: row.decision,
+        stage: row.stage,
+        actorRole: row.actor_role,
+        actorName: row.actor_name,
+        amountApproved: row.amount_approved === null ? null : money(row.amount_approved),
+        reason: row.reason,
+        decidedAt: isoDateTime(row.decided_at),
+      })
+      map.set(row.application_id, list)
+    }
+
+    return map
+  }
+
+  /** Socios activos para el formulario de recepción en Ventanilla. */
+  async listWindowMembers(associationId: string) {
+    const rows = await AppDataSource.query<
+      Array<{
+        id: string
+        member_code: string
+        given_names: string
+        family_names: string
+        status: CoreMemberStatus
+      }>
+    >(
+      `SELECT member.id, member.member_code, person.given_names, person.family_names, member.status
+         FROM core.members member
+         INNER JOIN core.persons person ON person.id = member.person_id
+        WHERE member.association_id = $1
+          AND member.status = 'active'
+        ORDER BY member.member_code ASC`,
+      [associationId],
+    )
+
+    return rows.map((row) => ({
+      id: row.id,
+      memberCode: row.member_code,
+      name: fullName(row),
+      status: row.status,
+    }))
+  }
+
+  /**
+   * Recepción de una solicitud física en Ventanilla con checklist documental
+   * completo. Crea la solicitud directamente en estado `recibida_comite`.
+   */
+  async receiveWindowApplication(
+    associationId: string,
+    input: ReceiveWindowApplicationInput,
+    context: AuditContext,
+  ) {
+    const result = await AppDataSource.transaction(async (manager) => {
+      await lockAssociation(manager, associationId)
+
+      const member = await this.loadMember(manager, associationId, input.memberId)
+      if (!ALLOWED_MEMBER_STATUSES.has(member.status)) {
+        throw new AppError(
+          409,
+          'MEMBER_NOT_ELIGIBLE_FOR_CREDIT',
+          `El socio no está activo para recibir una solicitud de crédito (estado: ${member.status}).`,
+        )
+      }
+
+      const productRows = await manager.query<
+        Array<{ id: string; code: string; name: string; active: boolean }>
+      >(
+        `SELECT id, code, name, active
+           FROM credit.credit_products
+          WHERE id = $1 AND association_id = $2`,
+        [input.productId, associationId],
+      )
+      const product = productRows[0]
+      if (!product) {
+        throw new AppError(404, 'CREDIT_PRODUCT_NOT_FOUND', 'El producto de crédito no existe.')
+      }
+      if (!product.active) {
+        throw new AppError(409, 'CREDIT_POLICY_INACTIVE', 'El producto de crédito está inactivo.')
+      }
+
+      const policy = await this.loadLatestPolicyForProduct(manager, product.id, associationId)
+      if (!policy) {
+        throw new AppError(
+          404,
+          'CREDIT_POLICY_NOT_FOUND',
+          'El producto de crédito no tiene una política configurada.',
+        )
+      }
+      if (!isPolicyEffective(policy, todayIso())) {
+        throw new AppError(
+          409,
+          'CREDIT_POLICY_NOT_EFFECTIVE',
+          `La política del producto "${policy.product_code}" no está vigente.`,
+        )
+      }
+
+      this.validateApplicationAgainstPolicy(policy, input.amount, input.termMonths)
+
+      const applicationCode = await this.nextApplicationCode(manager)
+      const now = new Date()
+      const application = await manager.save(
+        manager.create(LoanApplication, {
+          applicationCode,
+          memberId: member.id,
+          policyVersionId: policy.id,
+          amountRequested: money(input.amount),
+          termMonths: input.termMonths,
+          purpose: input.purpose,
+          incomeMonthly: null,
+          expensesMonthly: null,
+          debtsMonthly: null,
+          status: CreditApplicationStatus.RECIBIDA_COMITE,
+          modalidadPago: input.modalidadPago,
+          recommendedAmount: null,
+          eligibleMaximumSnapshot: null,
+          publicObservations: null,
+          privateObservations: null,
+          submittedAt: now,
+        }),
+      )
+
+      const folder = `${associationId}/applications/${application.id}`
+      for (const document of input.checklist) {
+        const stored = decodeUploadedDocument(document, folder)
+        if (!stored) {
+          throw new AppError(
+            422,
+            'DOCUMENT_REQUIRED',
+            'Cada documento del checklist debe adjuntar un archivo PDF o imagen.',
+          )
+        }
+        const fileId = await persistUploadedFile(manager, {
+          associationId,
+          memberId: member.id,
+          uploadedBy: context.actorUserId!,
+          file: stored,
+        })
+        await manager.save(
+          manager.create(ApplicationDocument, {
+            applicationId: application.id,
+            fileId,
+            documentType: document.documentType,
+            reviewStatus: 'registered',
+            reviewedBy: null,
+            reviewedAt: null,
+            reference: null,
+            notes: 'Recibido en ventanilla',
+            registeredBy: context.actorUserId,
+            registeredAt: new Date(),
+          }),
+        )
+      }
+
+      await this.recordStatusEvent(manager, {
+        applicationId: application.id,
+        fromStatus: null,
+        toStatus: CreditApplicationStatus.RECIBIDA_COMITE,
+        action: 'received_window',
+        actorUserId: context.actorUserId!,
+        actorRole: actorRoleFromContext(context),
+        publicNote: 'Solicitud física recibida en ventanilla con checklist documental completo.',
+      })
+
+      return {
+        applicationId: application.id,
+        applicationCode,
+        memberId: member.id,
+        productName: product.name,
+        modalidadPago: input.modalidadPago,
+        amount: money(input.amount),
+        termMonths: input.termMonths,
+      }
+    })
+
+    await auditService.record({
+      associationId,
+      actorUserId: context.actorUserId,
+      actorRoles: context.actorRoles,
+      eventType: 'credit.window_application_received',
+      entitySchema: 'credit',
+      entityTable: 'loan_applications',
+      entityId: result.applicationId,
+      after: {
+        applicationCode: result.applicationCode,
+        status: CreditApplicationStatus.RECIBIDA_COMITE,
+        memberId: result.memberId,
+        productName: result.productName,
+        modalidadPago: result.modalidadPago,
+        amount: result.amount,
+        termMonths: result.termMonths,
+        actorRole: actorRoleFromContext(context),
+        checklist: CREDIT_CHECKLIST_TYPES,
+      },
+      reason: 'Recepción de solicitud en ventanilla (horario lunes a jueves).',
+      requestId: context.requestId,
+      ipAddress: context.ipAddress,
+      userAgent: context.userAgent,
+    })
+
+    return this.getApplication(associationId, result.applicationId)
+  }
+
+  async listWindowApplications(
+    associationId: string,
+    query: ListApplicationsQuery,
+  ) {
+    const params: unknown[] = [associationId]
+    const clauses = ['member.association_id = $1']
+    if (query.status) {
+      params.push(query.status)
+      clauses.push(`application.status = $${params.length}`)
+    }
+    if (query.memberId) {
+      params.push(query.memberId)
+      clauses.push(`application.member_id = $${params.length}`)
+    }
+    const where = clauses.join(' AND ')
+
+    const countRows = await AppDataSource.query<Array<{ total: string }>>(
+      `SELECT COUNT(*)::text AS total
+         FROM credit.loan_applications application
+         INNER JOIN core.members member ON member.id = application.member_id
+        WHERE ${where}`,
+      params,
+    )
+    const total = Number(countRows[0]?.total ?? 0)
+
+    const rows = await AppDataSource.query<ApplicationRow[]>(
+      `SELECT application.*,
+              member.member_code,
+              person.given_names,
+              person.family_names,
+              member.status AS member_status,
+              product.id AS product_id,
+              product.code AS product_code,
+              product.name AS product_name
+         FROM credit.loan_applications application
+         INNER JOIN core.members member ON member.id = application.member_id
+         INNER JOIN core.persons person ON person.id = member.person_id
+         INNER JOIN credit.credit_policy_versions policy ON policy.id = application.policy_version_id
+         INNER JOIN credit.credit_products product ON product.id = policy.product_id
+        WHERE ${where}
+        ORDER BY application.created_at DESC
+        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, query.limit, (query.page - 1) * query.limit],
+    )
+
+    return {
+      data: rows.map((row) => this.applicationListItem(row)),
+      meta: {
+        page: query.page,
+        limit: query.limit,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / query.limit),
+      },
+    }
+  }
+
+  /**
+   * Bandeja del Comité/Mesa de Crédito: solo solicitudes en `recibida_comite`
+   * pendientes de dictamen y el historial ya dictaminado por el Comité.
+   */
+  async listCommitteeApplications(associationId: string) {
+    const rows = await AppDataSource.query<ApplicationRow[]>(
+      `SELECT application.*,
+              member.member_code,
+              person.given_names,
+              person.family_names,
+              member.status AS member_status,
+              product.id AS product_id,
+              product.code AS product_code,
+              product.name AS product_name
+         FROM credit.loan_applications application
+         INNER JOIN core.members member ON member.id = application.member_id
+         INNER JOIN core.persons person ON person.id = member.person_id
+         INNER JOIN credit.credit_policy_versions policy ON policy.id = application.policy_version_id
+         INNER JOIN credit.credit_products product ON product.id = policy.product_id
+        WHERE member.association_id = $1
+          AND application.status::text IN (
+            'recibida_comite', 'rechazada_comite', 'en_revision_gerencia',
+            'aprobada_gerencia', 'rechazada_gerencia', 'desembolsado'
+          )
+          AND (
+            application.status = 'recibida_comite'::credit.application_status
+            OR EXISTS (
+              SELECT 1
+                FROM credit.application_decisions decision
+               WHERE decision.application_id = application.id
+                 AND decision.stage IN ('comite', 'committee')
+            )
+          )
+        ORDER BY application.created_at DESC`,
+      [associationId],
+    )
+
+    const history = rows.filter((row) => row.status !== CreditApplicationStatus.RECIBIDA_COMITE)
+    const decisions = await this.decisionsForApplications(history.map((row) => row.id))
+    const mapItem = (row: ApplicationRow) => {
+      const list = decisions.get(row.id) ?? []
+      const committeeDecision =
+        list.find((item) => item.stage === 'comite' || item.stage === 'committee') ?? null
+      return { ...this.applicationListItem(row), committeeDecision }
+    }
+
+    return {
+      pendientes: rows
+        .filter((row) => row.status === CreditApplicationStatus.RECIBIDA_COMITE)
+        .map(mapItem),
+      historial: history.map(mapItem),
+    }
+  }
+
+  /** Aprobación o rechazo en Comité (nivel 1). Solo desde `recibida_comite`. */
+  async committeeReview(
+    associationId: string,
+    applicationId: string,
+    input: CommitteeReviewInput,
+    context: AuditContext,
+  ) {
+    const observation = input.observation?.trim() ?? ''
+
+    const result = await AppDataSource.transaction(async (manager) => {
+      await lockAssociation(manager, associationId)
+
+      const row = await this.loadApplicationRow(manager, associationId, applicationId, true)
+      if (!row) {
+        throw new AppError(404, 'CREDIT_APPLICATION_NOT_FOUND', 'La solicitud no existe.')
+      }
+      if (row.status !== CreditApplicationStatus.RECIBIDA_COMITE) {
+        throw new AppError(
+          409,
+          'INVALID_APPLICATION_TRANSITION',
+          `Solo una solicitud en estado RECIBIDA_COMITE puede ser dictaminada por el Comité (estado actual: ${row.status}).`,
+        )
+      }
+
+      const application = await manager.findOne(LoanApplication, {
+        where: { id: applicationId },
+        lock: { mode: 'pessimistic_write' },
+      })
+      if (!application) {
+        throw new AppError(404, 'CREDIT_APPLICATION_NOT_FOUND', 'La solicitud no existe.')
+      }
+
+      const policy = await this.loadPolicyRow(manager, application.policyVersionId, associationId)
+      if (!policy) {
+        throw new AppError(404, 'CREDIT_POLICY_NOT_FOUND', 'La política de crédito no existe.')
+      }
+
+      let nextStatus: CreditApplicationStatus
+      let approvedAmount: string | null = null
+      let reasonText: string
+
+      if (input.decision === 'approve') {
+        approvedAmount = money(input.amountApproved ?? application.amountRequested)
+        if (
+          moneyToCents(approvedAmount) < moneyToCents(policy.min_amount) ||
+          (policy.max_amount !== null &&
+            moneyToCents(approvedAmount) > moneyToCents(policy.max_amount))
+        ) {
+          throw new AppError(
+            422,
+            'APPROVED_AMOUNT_OUT_OF_POLICY',
+            policy.max_amount === null
+              ? `El monto aprobado debe ser al menos ${money(policy.min_amount)} según el producto ${policy.product_name} (sin tope máximo).`
+              : `El monto aprobado debe estar entre ${money(policy.min_amount)} y ${money(policy.max_amount)} según el producto ${policy.product_name}.`,
+          )
+        }
+        if (moneyToCents(approvedAmount) > moneyToCents(application.amountRequested)) {
+          throw new AppError(
+            422,
+            'APPROVED_AMOUNT_EXCEEDS_REQUEST',
+            'El monto aprobado por el Comité no puede superar el monto solicitado.',
+          )
+        }
+        application.recommendedAmount = approvedAmount
+        nextStatus = CreditApplicationStatus.EN_REVISION_GERENCIA
+        reasonText = observation || 'Aprobado en Comité y remitido a Gerencia.'
+      } else {
+        nextStatus = CreditApplicationStatus.RECHAZADA_COMITE
+        reasonText = observation
+      }
+
+      const actorRole = actorRoleFromContext(context)
+      const decision = await manager.save(
+        manager.create(ApplicationDecision, {
+          applicationId: application.id,
+          decidedBy: context.actorUserId!,
+          decision: input.decision === 'approve' ? 'approved' : 'rejected',
+          stage: 'comite',
+          actorRole,
+          amountApproved: approvedAmount,
+          reason: reasonText,
+          decidedAt: new Date(),
+        }),
+      )
+
+      const previous = application.status
+      application.status = nextStatus
+      await manager.save(application)
+
+      await this.recordStatusEvent(manager, {
+        applicationId: application.id,
+        fromStatus: previous,
+        toStatus: nextStatus,
+        action: input.decision === 'approve' ? 'committee_forwarded' : 'committee_rejected',
+        actorUserId: context.actorUserId!,
+        actorRole,
+        publicNote: reasonText,
+      })
+
+      return {
+        applicationId: application.id,
+        applicationCode: application.applicationCode,
+        memberId: application.memberId,
+        decisionId: decision.id,
+        status: nextStatus,
+        amountApproved: approvedAmount,
+        reason: reasonText,
+        actorRole,
+      }
+    })
+
+    await auditService.record({
+      associationId,
+      actorUserId: context.actorUserId,
+      actorRoles: context.actorRoles,
+      eventType: 'credit.committee_review_recorded',
+      entitySchema: 'credit',
+      entityTable: 'loan_applications',
+      entityId: result.applicationId,
+      after: {
+        decisionId: result.decisionId,
+        stage: 'comite',
+        actorRole: result.actorRole,
+        status: result.status,
+        amountApproved: result.amountApproved,
+      },
+      reason: result.reason,
+      requestId: context.requestId,
+      ipAddress: context.ipAddress,
+      userAgent: context.userAgent,
+    })
+
+    await notificationsService.createForMember({
+      memberId: result.memberId,
+      kind: 'credit',
+      title:
+        result.status === CreditApplicationStatus.EN_REVISION_GERENCIA
+          ? 'Solicitud aprobada por el Comité de Crédito'
+          : 'Solicitud rechazada por el Comité de Crédito',
+      message:
+        result.status === CreditApplicationStatus.EN_REVISION_GERENCIA
+          ? `Tu solicitud ${result.applicationCode} fue aprobada por el Comité de Crédito y remitida a Gerencia para su revisión.`
+          : `Tu solicitud ${result.applicationCode} fue rechazada por el Comité de Crédito.`,
+      relatedEntityType: 'loan_application',
+      relatedEntityId: result.applicationId,
+    })
+
+    return this.getApplication(associationId, result.applicationId)
+  }
+
+  /** Aprobación/rechazo en Gerencia. Solo desde `en_revision_gerencia`. */
+  async managementReview(
+    associationId: string,
+    applicationId: string,
+    input: ManagementReviewInput,
+    context: AuditContext,
+  ) {
+    const observation = input.observation?.trim() ?? ''
+
+    const result = await AppDataSource.transaction(async (manager) => {
+      await lockAssociation(manager, associationId)
+
+      const row = await this.loadApplicationRow(manager, associationId, applicationId, true)
+      if (!row) {
+        throw new AppError(404, 'CREDIT_APPLICATION_NOT_FOUND', 'La solicitud no existe.')
+      }
+      if (row.status !== CreditApplicationStatus.EN_REVISION_GERENCIA) {
+        throw new AppError(
+          409,
+          'INVALID_APPLICATION_TRANSITION',
+          `Solo una solicitud en estado EN_REVISION_GERENCIA puede ser revisada por Gerencia (estado actual: ${row.status}).`,
+        )
+      }
+
+      const application = await manager.findOne(LoanApplication, {
+        where: { id: applicationId },
+        lock: { mode: 'pessimistic_write' },
+      })
+      if (!application) {
+        throw new AppError(404, 'CREDIT_APPLICATION_NOT_FOUND', 'La solicitud no existe.')
+      }
+
+      const policy = await this.loadPolicyRow(manager, application.policyVersionId, associationId)
+      if (!policy) {
+        throw new AppError(404, 'CREDIT_POLICY_NOT_FOUND', 'La política de crédito no existe.')
+      }
+
+      let nextStatus: CreditApplicationStatus
+      let approvedAmount: string | null = null
+      let reasonText: string
+
+      if (input.decision === 'approve') {
+        approvedAmount = money(
+          input.amountApproved ?? application.recommendedAmount ?? application.amountRequested,
+        )
+        if (
+          moneyToCents(approvedAmount) < moneyToCents(policy.min_amount) ||
+          (policy.max_amount !== null &&
+            moneyToCents(approvedAmount) > moneyToCents(policy.max_amount))
+        ) {
+          throw new AppError(
+            422,
+            'APPROVED_AMOUNT_OUT_OF_POLICY',
+            policy.max_amount === null
+              ? `El monto aprobado debe ser al menos ${money(policy.min_amount)} según el producto ${policy.product_name} (sin tope máximo).`
+              : `El monto aprobado debe estar entre ${money(policy.min_amount)} y ${money(policy.max_amount)} según el producto ${policy.product_name}.`,
+          )
+        }
+        if (moneyToCents(approvedAmount) > moneyToCents(application.amountRequested)) {
+          throw new AppError(
+            422,
+            'APPROVED_AMOUNT_EXCEEDS_REQUEST',
+            'El monto aprobado por Gerencia no puede superar el monto solicitado.',
+          )
+        }
+        application.recommendedAmount = approvedAmount
+        nextStatus = CreditApplicationStatus.APROBADA_GERENCIA
+        reasonText = observation || 'Aprobado por Gerencia.'
+      } else {
+        nextStatus = CreditApplicationStatus.RECHAZADA_GERENCIA
+        reasonText = observation
+      }
+
+      const actorRole = actorRoleFromContext(context)
+      const decision = await manager.save(
+        manager.create(ApplicationDecision, {
+          applicationId: application.id,
+          decidedBy: context.actorUserId!,
+          decision: input.decision === 'approve' ? 'approved' : 'rejected',
+          stage: 'gerencia',
+          actorRole,
+          amountApproved: approvedAmount,
+          reason: reasonText,
+          decidedAt: new Date(),
+        }),
+      )
+
+      const previous = application.status
+      application.status = nextStatus
+      await manager.save(application)
+
+      await this.recordStatusEvent(manager, {
+        applicationId: application.id,
+        fromStatus: previous,
+        toStatus: nextStatus,
+        action: input.decision === 'approve' ? 'management_approved' : 'management_rejected',
+        actorUserId: context.actorUserId!,
+        actorRole,
+        publicNote: reasonText,
+      })
+
+      return {
+        applicationId: application.id,
+        applicationCode: application.applicationCode,
+        memberId: application.memberId,
+        decisionId: decision.id,
+        status: nextStatus,
+        amountApproved: approvedAmount,
+        reason: reasonText,
+        actorRole,
+      }
+    })
+
+    await auditService.record({
+      associationId,
+      actorUserId: context.actorUserId,
+      actorRoles: context.actorRoles,
+      eventType: 'credit.management_review_recorded',
+      entitySchema: 'credit',
+      entityTable: 'loan_applications',
+      entityId: result.applicationId,
+      after: {
+        decisionId: result.decisionId,
+        stage: 'gerencia',
+        actorRole: result.actorRole,
+        status: result.status,
+        amountApproved: result.amountApproved,
+      },
+      reason: result.reason,
+      requestId: context.requestId,
+      ipAddress: context.ipAddress,
+      userAgent: context.userAgent,
+    })
+
+    await notificationsService.createForMember({
+      memberId: result.memberId,
+      kind: 'credit',
+      title:
+        result.status === CreditApplicationStatus.APROBADA_GERENCIA
+          ? 'Crédito aprobado por Gerencia'
+          : 'Solicitud rechazada por Gerencia',
+      message:
+        result.status === CreditApplicationStatus.APROBADA_GERENCIA
+          ? `Tu solicitud ${result.applicationCode} fue aprobada por Gerencia por ${result.amountApproved ?? 'el monto solicitado'}. Acércate a la Caja para el desembolso.`
+          : `Tu solicitud ${result.applicationCode} fue rechazada por Gerencia.`,
+      relatedEntityType: 'loan_application',
+      relatedEntityId: result.applicationId,
+    })
+
+    return this.getApplication(associationId, result.applicationId)
+  }
+
+  /**
+   * Bandeja de Gerencia/Desembolso: solo `en_revision_gerencia`,
+   * `aprobada_gerencia` y `desembolsado`. Nunca solicitudes pendientes de Comité.
+   */
+  async listManagementApplications(associationId: string) {
+    const rows = await AppDataSource.query<ApplicationRow[]>(
+      `SELECT application.*,
+              member.member_code,
+              person.given_names,
+              person.family_names,
+              member.status AS member_status,
+              product.id AS product_id,
+              product.code AS product_code,
+              product.name AS product_name
+         FROM credit.loan_applications application
+         INNER JOIN core.members member ON member.id = application.member_id
+         INNER JOIN core.persons person ON person.id = member.person_id
+         INNER JOIN credit.credit_policy_versions policy ON policy.id = application.policy_version_id
+         INNER JOIN credit.credit_products product ON product.id = policy.product_id
+        WHERE member.association_id = $1
+          AND application.status::text IN (
+            'en_revision_gerencia', 'aprobada_gerencia', 'desembolsado'
+          )
+        ORDER BY application.created_at DESC`,
+      [associationId],
+    )
+
+    const ids = rows.map((row) => row.id)
+    const decisions = await this.decisionsForApplications(ids)
+
+    const phoneCache = new Map<string, string | null>()
+    for (const row of rows) {
+      if (!phoneCache.has(row.member_id)) {
+        phoneCache.set(
+          row.member_id,
+          await this.loadMemberPhone(AppDataSource.manager, row.member_id),
+        )
+      }
+    }
+
+    const loanRows =
+      ids.length === 0
+        ? []
+        : await AppDataSource.query<
+            Array<{
+              application_id: string
+              id: string
+              loan_number: string
+              status: string
+              modalidad_pago: string
+              disbursed_on: Date | string | null
+              maturity_on: Date | string | null
+              principal_original: string
+              principal_outstanding: string
+              interest_outstanding: string
+              installments: string
+              paid_installments: string
+              overdue_installments: string
+              paid_principal: string
+              paid_interest: string
+            }>
+          >(
+            `SELECT loan.application_id, loan.id, loan.loan_number, loan.status,
+                    loan.modalidad_pago, loan.disbursed_on, loan.maturity_on,
+                    loan.principal_original::text AS principal_original,
+                    loan.principal_outstanding::text AS principal_outstanding,
+                    loan.interest_outstanding::text AS interest_outstanding,
+                    (SELECT COUNT(*) FROM credit.loan_installments i WHERE i.loan_id = loan.id)::text AS installments,
+                    (SELECT COUNT(*) FROM credit.loan_installments i WHERE i.loan_id = loan.id AND i.status = 'paid')::text AS paid_installments,
+                    (SELECT COUNT(*) FROM credit.loan_installments i WHERE i.loan_id = loan.id AND i.status NOT IN ('paid', 'waived') AND i.due_on < CURRENT_DATE)::text AS overdue_installments,
+                    (SELECT COALESCE(SUM(i.paid_principal), 0) FROM credit.loan_installments i WHERE i.loan_id = loan.id)::text AS paid_principal,
+                    (SELECT COALESCE(SUM(i.paid_interest), 0) FROM credit.loan_installments i WHERE i.loan_id = loan.id)::text AS paid_interest
+               FROM credit.loans loan
+              WHERE loan.application_id = ANY($1::uuid[])`,
+            [ids],
+          )
+
+    const loanByApplication = new Map(
+      loanRows.map((row) => [
+        row.application_id,
+        {
+          id: row.id,
+          loanNumber: row.loan_number,
+          status: row.status,
+          modalidadPago: row.modalidad_pago,
+          disbursedOn: row.disbursed_on ? dateOnly(row.disbursed_on) : null,
+          maturityOn: row.maturity_on ? dateOnly(row.maturity_on) : null,
+          principalOriginal: money(row.principal_original),
+          principalOutstanding: money(row.principal_outstanding),
+          interestOutstanding: money(row.interest_outstanding),
+          totalOutstanding: centsToMoney(
+            moneyToCents(row.principal_outstanding) + moneyToCents(row.interest_outstanding),
+          ),
+          paidPrincipal: money(row.paid_principal),
+          paidInterest: money(row.paid_interest),
+          installments: Number(row.installments),
+          paidInstallments: Number(row.paid_installments),
+          overdueInstallments: Number(row.overdue_installments),
+        },
+      ]),
+    )
+
+    const mapItem = (row: ApplicationRow) => ({
+      ...this.applicationListItem(row),
+      memberPhone: phoneCache.get(row.member_id) ?? null,
+      decisions: decisions.get(row.id) ?? [],
+      loan: loanByApplication.get(row.id) ?? null,
+    })
+
+    return {
+      enRevision: rows
+        .filter((row) => row.status === CreditApplicationStatus.EN_REVISION_GERENCIA)
+        .map(mapItem),
+      aprobadas: rows
+        .filter((row) => row.status === CreditApplicationStatus.APROBADA_GERENCIA)
+        .map(mapItem),
+      desembolsadas: rows
+        .filter((row) => row.status === CreditApplicationStatus.DESEMBOLSADO)
+        .map(mapItem),
+    }
   }
 
   async createApplication(
@@ -2699,12 +3632,15 @@ class CreditService {
         }
         if (
           moneyToCents(approvedAmount) < moneyToCents(policy.min_amount) ||
-          moneyToCents(approvedAmount) > moneyToCents(policy.max_amount)
+          (policy.max_amount !== null &&
+            moneyToCents(approvedAmount) > moneyToCents(policy.max_amount))
         ) {
           throw new AppError(
             422,
             'APPROVED_AMOUNT_OUT_OF_POLICY',
-            `El monto aprobado debe estar entre ${money(policy.min_amount)} y ${money(policy.max_amount)} según el producto ${policy.product_name}.`,
+            policy.max_amount === null
+              ? `El monto aprobado debe ser al menos ${money(policy.min_amount)} según el producto ${policy.product_name} (sin tope máximo).`
+              : `El monto aprobado debe estar entre ${money(policy.min_amount)} y ${money(policy.max_amount)} según el producto ${policy.product_name}.`,
           )
         }
 
@@ -2994,14 +3930,11 @@ class CreditService {
         throw new AppError(404, 'CREDIT_APPLICATION_NOT_FOUND', 'La solicitud no existe.')
       }
 
-      if (
-        row.status !== CreditApplicationStatus.APROBADO_PRESIDENCIA &&
-        row.status !== CreditApplicationStatus.APPROVED
-      ) {
+      if (row.status !== CreditApplicationStatus.APROBADA_GERENCIA) {
         throw new AppError(
           409,
           'APPLICATION_NOT_APPROVED',
-          `Solo se puede desembolsar una solicitud con aprobación final de Presidencia (estado: ${row.status}).`,
+          `Solo se puede desembolsar una solicitud en estado APROBADA_GERENCIA (estado actual: ${row.status}).`,
         )
       }
 
@@ -3017,7 +3950,9 @@ class CreditService {
       const decisionRows = await manager.query<Array<{ amount_approved: string | null }>>(
         `SELECT amount_approved::text AS amount_approved
            FROM credit.application_decisions
-          WHERE application_id = $1 AND decision = 'approved'
+          WHERE application_id = $1
+            AND decision = 'approved'
+            AND stage = 'gerencia'
           ORDER BY decided_at DESC
           LIMIT 1`,
         [applicationId],
@@ -3027,7 +3962,7 @@ class CreditService {
         throw new AppError(
           409,
           'APPROVED_AMOUNT_NOT_FOUND',
-          'La solicitud no tiene un monto aprobado registrado.',
+          'La solicitud no tiene un monto aprobado por Gerencia registrado.',
         )
       }
 
@@ -3098,13 +4033,15 @@ class CreditService {
         )
       }
 
+      const modalidadPago = application.modalidadPago
+      const amortizationMethod = modalityAmortizationMethod(modalidadPago)
       const schedule = buildSchedule({
         principalCents,
         termMonths: application.termMonths,
         paymentFrequencyMonths: policy.payment_frequency_months,
         interestRatePercent: policy.interest_rate_percent,
         ratePeriod: policy.interest_rate_period,
-        amortizationMethod: policy.amortization_method,
+        amortizationMethod,
         startDate: input.disbursementDate,
       })
 
@@ -3123,10 +4060,11 @@ class CreditService {
           interestRatePercent: policy.interest_rate_percent,
           ratePeriod: policy.interest_rate_period,
           rateConvention: policy.rate_convention,
-          amortizationMethod: policy.amortization_method,
+          amortizationMethod,
           paymentFrequencyMonths: policy.payment_frequency_months,
           termMonths: application.termMonths,
           status: CreditLoanStatus.ACTIVE,
+          modalidadPago,
           disbursedOn: input.disbursementDate,
           maturityOn: addMonthsIso(input.disbursementDate, application.termMonths),
           scheduleVersion: 1,
@@ -3217,7 +4155,8 @@ class CreditService {
         toStatus: CreditApplicationStatus.DESEMBOLSADO,
         action: 'disbursed',
         actorUserId: context.actorUserId!,
-        publicNote: `Crédito ${loanNumber} desembolsado.`,
+        actorRole: actorRoleFromContext(context),
+        publicNote: `Crédito ${loanNumber} desembolsado (${modalidadPago}).`,
       })
 
       await completeIdempotency(manager, reservation.record, loan.id, 201)
@@ -3230,6 +4169,9 @@ class CreditService {
           loanNumber,
           applicationCode: application.applicationCode,
           amount,
+          modalidadPago,
+          amortizationMethod,
+          actorRole: actorRoleFromContext(context),
           entryNumber,
           journalEntryId: entry.id,
           disbursementId: disbursement.id,
@@ -3348,7 +4290,7 @@ class CreditService {
       throw new AppError(404, 'LOAN_NOT_FOUND', 'El préstamo no existe.')
     }
 
-    const [summaryRows, installments, accruals, receipts] = await Promise.all([
+    const [summaryRows, installments, accruals, receipts, disbursements] = await Promise.all([
       AppDataSource.query<
         Array<{
           installments: string
@@ -3358,15 +4300,19 @@ class CreditService {
           total_interest: string
           paid_interest: string
           paid_principal: string
+          total_payable: string
         }>
       >(
         `SELECT COUNT(*)::text AS installments,
                 COUNT(*) FILTER (WHERE status = 'paid')::text AS paid_installments,
-                COUNT(*) FILTER (WHERE status = 'overdue')::text AS overdue_installments,
+                COUNT(*) FILTER (
+                  WHERE status NOT IN ('paid', 'waived') AND due_on < CURRENT_DATE
+                )::text AS overdue_installments,
                 MIN(due_on) FILTER (WHERE status <> 'paid' AND status <> 'waived') AS next_due_on,
                 COALESCE(SUM(planned_interest), 0)::text AS total_interest,
                 COALESCE(SUM(paid_interest), 0)::text AS paid_interest,
-                COALESCE(SUM(paid_principal), 0)::text AS paid_principal
+                COALESCE(SUM(paid_principal), 0)::text AS paid_principal,
+                COALESCE(SUM(planned_payment), 0)::text AS total_payable
            FROM credit.loan_installments
           WHERE loan_id = $1`,
         [loanId],
@@ -3384,9 +4330,35 @@ class CreditService {
           ORDER BY receipt.received_on DESC, receipt.created_at DESC`,
         [loanId],
       ),
+      AppDataSource.query<
+        Array<{
+          id: string
+          payment_reference: string | null
+          method: string
+          amount: string
+          destination_masked: string | null
+          status: string
+          executed_at: Date | string | null
+          entry_number: string | null
+        }>
+      >(
+        `SELECT disbursement.id,
+                disbursement.payment_reference,
+                disbursement.method,
+                disbursement.amount::text AS amount,
+                disbursement.destination_masked,
+                disbursement.status,
+                disbursement.executed_at,
+                journal.entry_number
+           FROM finance.disbursements disbursement
+           LEFT JOIN finance.journal_entries journal ON journal.id = disbursement.journal_entry_id
+          WHERE disbursement.id = $1`,
+        [row.disbursement_id],
+      ),
     ])
 
     const summary = summaryRows[0]
+    const disbursement = disbursements[0]
 
     return {
       ...this.loanListItem(row),
@@ -3403,7 +4375,20 @@ class CreditService {
         totalInterest: money(summary?.total_interest),
         paidInterest: money(summary?.paid_interest),
         paidPrincipal: money(summary?.paid_principal),
+        totalPayable: money(summary?.total_payable),
       },
+      disbursement: disbursement
+        ? {
+            id: disbursement.id,
+            reference: disbursement.payment_reference,
+            method: disbursement.method,
+            amount: money(disbursement.amount),
+            destinationMasked: disbursement.destination_masked,
+            status: disbursement.status,
+            executedAt: isoDateTime(disbursement.executed_at),
+            entryNumber: disbursement.entry_number,
+          }
+        : null,
       installments,
       accruals,
       receipts: receipts.map((receipt) => ({
@@ -4676,6 +5661,7 @@ class CreditService {
       monthlyExpenses: amountValue(row.expenses_monthly),
       monthlyDebts: amountValue(row.debts_monthly),
       status: row.status,
+      modalidadPago: row.modalidad_pago,
       recommendedAmount: amountValue(row.recommended_amount),
       eligibleMaximumSnapshot: amountValue(row.eligible_maximum_snapshot),
       version: Number(row.version),
@@ -4711,6 +5697,7 @@ class CreditService {
       paymentFrequencyMonths: Number(row.payment_frequency_months),
       termMonths: Number(row.term_months),
       status: row.status,
+      modalidadPago: row.modalidad_pago,
       disbursedOn: row.disbursed_on ? dateOnly(row.disbursed_on) : null,
       createdAt: isoDateTime(row.created_at),
     }
@@ -5070,13 +6057,15 @@ class CreditService {
 
     const amountCents = moneyToCents(amount)
     const minCents = moneyToCents(policy.min_amount)
-    const maxCents = moneyToCents(policy.max_amount)
+    const maxCents = policy.max_amount === null ? null : moneyToCents(policy.max_amount)
 
-    if (amountCents < minCents || amountCents > maxCents) {
+    if (amountCents < minCents || (maxCents !== null && amountCents > maxCents)) {
       throw new AppError(
         422,
         'AMOUNT_OUT_OF_POLICY_RANGE',
-        `El monto debe estar entre ${money(policy.min_amount)} y ${money(policy.max_amount)}.`,
+        maxCents === null
+          ? `El monto debe ser al menos ${money(policy.min_amount)} (sin tope máximo).`
+          : `El monto debe estar entre ${money(policy.min_amount)} y ${money(policy.max_amount)}.`,
         [{ field: 'amount', message: `Recibido: ${money(amount)}.` }],
       )
     }
@@ -5137,7 +6126,15 @@ class CreditService {
         input.maxMissedContributionPeriods ?? current.max_missed_contribution_periods,
       maxActiveLoans: input.maxActiveLoans ?? current.max_active_loans,
       minAmount: input.minAmount ?? money(current.min_amount),
-      maxAmount: input.maxAmount ?? money(current.max_amount),
+      maxAmount:
+        input.maxAmount !== undefined
+          ? input.maxAmount === null
+            ? null
+            : money(input.maxAmount)
+          : current.max_amount === null
+            ? null
+            : money(current.max_amount),
+      modalidadPago: input.modalidadPago ?? current.modalidad_pago,
       minTermMonths: input.minTermMonths ?? current.min_term_months,
       maxTermMonths: input.maxTermMonths ?? current.max_term_months,
       allowedTermMonths:
@@ -5192,7 +6189,8 @@ class CreditService {
         maxMissedContributionPeriods: number
         maxActiveLoans: number
         minAmount: string
-        maxAmount: string
+        maxAmount: string | null
+        modalidadPago: string
         minTermMonths: number
         maxTermMonths: number
         allowedTermMonths?: number[] | null
@@ -5221,18 +6219,18 @@ class CreditService {
          (product_id, version, effective_from, effective_to,
           min_membership_months, min_contribution_months, contribution_lookback_months,
           max_pending_contribution_periods, max_missed_contribution_periods, max_active_loans,
-          min_amount, max_amount, min_term_months, max_term_months, allowed_term_months,
-          interest_rate_percent, interest_rate_period, rate_convention, amortization_method,
-          payment_frequency_months, limit_by_savings, savings_multiplier,
+          min_amount, max_amount, modalidad_pago, min_term_months, max_term_months,
+          allowed_term_months, interest_rate_percent, interest_rate_period, rate_convention,
+          amortization_method, payment_frequency_months, limit_by_savings, savings_multiplier,
           limit_by_payment_capacity, payment_capacity_ratio, limit_by_history,
           first_credit_limit_ratio, late_history_limit_ratio, require_guarantor,
           allow_prepayment, block_if_loan_overdue, requires_separate_approval, created_by)
        VALUES ($1, $2, $3, $4,
                $5, $6, $7, $8, $9, $10,
-               $11, $12, $13, $14, $15::jsonb,
-               $16, $17, $18, $19, $20,
-               $21, $22, $23, $24, $25,
-               $26, $27, $28, $29, $30, $31, $32)
+               $11, $12, $13, $14, $15, $16::jsonb,
+               $17, $18, $19, $20, $21,
+               $22, $23, $24, $25, $26,
+               $27, $28, $29, $30, $31, $32, $33)
        RETURNING id`,
       [
         input.productId,
@@ -5246,7 +6244,8 @@ class CreditService {
         input.fields.maxMissedContributionPeriods,
         input.fields.maxActiveLoans,
         money(input.fields.minAmount),
-        money(input.fields.maxAmount),
+        input.fields.maxAmount === null ? null : money(input.fields.maxAmount),
+        input.fields.modalidadPago,
         input.fields.minTermMonths,
         input.fields.maxTermMonths,
         input.fields.allowedTermMonths === undefined || input.fields.allowedTermMonths === null
@@ -5301,6 +6300,7 @@ class CreditService {
       toStatus: CreditApplicationStatus
       action: string
       actorUserId: string
+      actorRole?: string | null
       publicNote?: string | null
       privateNote?: string | null
     },
@@ -5312,6 +6312,7 @@ class CreditService {
         toStatus: input.toStatus,
         action: input.action,
         actorUserId: input.actorUserId,
+        actorRole: input.actorRole ?? null,
         publicNote: input.publicNote ?? null,
         privateNote: input.privateNote ?? null,
         occurredAt: new Date(),

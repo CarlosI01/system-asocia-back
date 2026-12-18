@@ -12,6 +12,7 @@ import { creditController } from './credit.controller'
 import {
   accrualSimulationSchema,
   committeeDecisionSchema,
+  committeeReviewSchema,
   createApplicationSchema,
   createExtensionRequestSchema,
   createPolicySchema,
@@ -20,8 +21,10 @@ import {
   evaluateApplicationSchema,
   evaluateEligibilitySchema,
   loanPaymentSchema,
+  managementReviewSchema,
   policyStatusSchema,
   presidencyDecisionSchema,
+  receiveWindowApplicationSchema,
   recommendationSchema,
   registerApplicationDocumentSchema,
   requestDocumentsSchema,
@@ -210,6 +213,149 @@ creditRouter.get(
   authenticateJwt,
   requireAnyPermission('loans.read', 'loans.apply', 'loans.policy'),
   creditController.getSettings,
+)
+
+/**
+ * @openapi
+ * /api/v1/credit/window/members:
+ *   get:
+ *     tags: [Credit]
+ *     summary: Socios activos para recepción en Ventanilla
+ *     description: Requiere `loans.window`. Lista mínima de socios activos para el formulario de recepción.
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Socios activos }
+ * /api/v1/credit/window/applications:
+ *   get:
+ *     tags: [Credit]
+ *     summary: Historial de recepciones de Ventanilla
+ *     description: Requiere `loans.window`.
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Solicitudes recibidas paginadas }
+ *   post:
+ *     tags: [Credit]
+ *     summary: Recibe una solicitud física en Ventanilla con checklist documental
+ *     description: |
+ *       Requiere `loans.window`. Valida socio activo, producto del catálogo,
+ *       monto dentro del rango, plazo y modalidad. Exige los tres documentos
+ *       del checklist (Solicitud firmada, Copia de cédula y Planilla de luz en
+ *       PDF/imagen) y crea la solicitud en estado `recibida_comite`.
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       201: { description: Solicitud recibida en estado recibida_comite }
+ *       409: { description: Socio inactivo o producto inactivo }
+ *       422: { description: Datos, monto o checklist inválidos }
+ */
+creditRouter.get(
+  '/window/members',
+  authenticateJwt,
+  requirePermission('loans.window'),
+  creditController.listWindowMembers,
+)
+
+creditRouter.get(
+  '/window/applications',
+  authenticateJwt,
+  requirePermission('loans.window'),
+  creditController.listWindowApplications,
+)
+
+creditRouter.post(
+  '/window/applications',
+  authenticateJwt,
+  requirePermission('loans.window'),
+  validateBody(receiveWindowApplicationSchema),
+  creditController.receiveWindowApplication,
+)
+
+/**
+ * @openapi
+ * /api/v1/credit/committee/applications:
+ *   get:
+ *     tags: [Credit]
+ *     summary: Bandeja del Comité/Mesa de Crédito
+ *     description: |
+ *       Requiere `loans.committee_approve`. Devuelve únicamente solicitudes en
+ *       estado `recibida_comite` (pendientes) y el historial ya dictaminado
+ *       por el Comité. No expone solicitudes para desembolso ni contabilidad.
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Solicitudes pendientes e historial del Comité }
+ * /api/v1/credit/applications/{applicationId}/committee-review:
+ *   post:
+ *     tags: [Credit]
+ *     summary: Aprueba y remite a Gerencia o rechaza en Comité
+ *     description: |
+ *       Requiere `loans.committee_approve`. Solo permite `recibida_comite` →
+ *       `en_revision_gerencia` (aprobación) o `rechazada_comite` (rechazo con
+ *       motivo obligatorio). Registra usuario, rol, fecha y observación.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: applicationId, required: true, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: Dictamen del Comité registrado }
+ *       409: { description: Transición de estado inválida }
+ *       422: { description: Datos inválidos o monto fuera de política }
+ */
+creditRouter.get(
+  '/committee/applications',
+  authenticateJwt,
+  requirePermission('loans.committee_approve'),
+  creditController.listCommitteeApplications,
+)
+
+creditRouter.post(
+  '/applications/:applicationId/committee-review',
+  authenticateJwt,
+  requirePermission('loans.committee_approve'),
+  validateBody(committeeReviewSchema),
+  creditController.committeeReview,
+)
+
+/**
+ * @openapi
+ * /api/v1/credit/management/applications:
+ *   get:
+ *     tags: [Credit]
+ *     summary: Bandeja de Gerencia y Desembolso
+ *     description: |
+ *       Requiere `loans.presidency_approve` o `loans.disburse`. Devuelve
+ *       únicamente solicitudes en `en_revision_gerencia`, `aprobada_gerencia`
+ *       y `desembolsado`. Nunca solicitudes pendientes de Comité.
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Bandeja separada por etapa de Gerencia/Desembolso }
+ * /api/v1/credit/applications/{applicationId}/management-review:
+ *   post:
+ *     tags: [Credit]
+ *     summary: Aprueba o rechaza en Gerencia
+ *     description: |
+ *       Requiere `loans.presidency_approve`. Solo permite
+ *       `en_revision_gerencia` → `aprobada_gerencia` o `rechazada_gerencia`
+ *       (rechazo con motivo obligatorio). Registra usuario, rol, fecha y
+ *       observación.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: applicationId, required: true, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: Decisión de Gerencia registrada }
+ *       409: { description: Transición de estado inválida }
+ *       422: { description: Datos inválidos o monto fuera de política }
+ */
+creditRouter.get(
+  '/management/applications',
+  authenticateJwt,
+  requireAnyPermission('loans.presidency_approve', 'loans.disburse'),
+  creditController.listManagementApplications,
+)
+
+creditRouter.post(
+  '/applications/:applicationId/management-review',
+  authenticateJwt,
+  requirePermission('loans.presidency_approve'),
+  validateBody(managementReviewSchema),
+  creditController.managementReview,
 )
 
 /**
@@ -526,11 +672,14 @@ creditRouter.post(
  * /api/v1/credit/applications/{applicationId}/disburse:
  *   post:
  *     tags: [Credit]
- *     summary: Desembolsa un crédito aprobado
+ *     summary: Registra contabilidad y desembolsa un crédito aprobado por Gerencia
  *     description: |
- *       Requiere `loans.disburse` e `Idempotency-Key`. En una transacción crea el
- *       préstamo, el cronograma de cuotas, el egreso del fondo de crédito y el
- *       asiento contable cuadrado (débito cartera / crédito caja).
+ *       Requiere `loans.disburse` e `Idempotency-Key`. Solo permite estado
+ *       `aprobada_gerencia` → `desembolsado`. En una transacción crea el
+ *       préstamo, el cronograma de cuotas según la modalidad de pago
+ *       (`CAPITAL_MAS_INTERES` o `SOLO_INTERES`), el egreso del fondo de crédito,
+ *       el comprobante de desembolso y el asiento contable cuadrado
+ *       (débito cartera / crédito caja).
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: path, name: applicationId, required: true, schema: { type: string, format: uuid } }

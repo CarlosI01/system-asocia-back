@@ -29,6 +29,9 @@ export class ApplicationStatusEvent {
   @Column({ name: 'actor_user_id', type: 'uuid' })
   actorUserId!: string
 
+  @Column({ name: 'actor_role', type: 'varchar', length: 80, nullable: true })
+  actorRole!: string | null
+
   @Column({ name: 'public_note', type: 'text', nullable: true })
   publicNote!: string | null
 
