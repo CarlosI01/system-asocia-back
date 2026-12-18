@@ -155,6 +155,7 @@ type LoanSummaryRow = {
   total: number
   active: number
   overdue: number
+  active_or_approved: number
   principal_outstanding: string
   interest_outstanding: string
 }
@@ -326,6 +327,8 @@ export type MemberDetailDto = {
       total: number
       active: number
       overdue: number
+      /** Créditos aprobados, desembolsados o activos (incluye mora). */
+      activeOrApproved: number
       principalOutstanding: string
       interestOutstanding: string
       totalOutstanding: string
@@ -2347,6 +2350,7 @@ class MembersService {
         `SELECT COUNT(*)::int AS total,
                 COUNT(*) FILTER (WHERE status = 'active')::int AS active,
                 COUNT(*) FILTER (WHERE status = 'overdue')::int AS overdue,
+                COUNT(*) FILTER (WHERE status IN ('pending_disbursement', 'active', 'overdue'))::int AS active_or_approved,
                 COALESCE(SUM(principal_outstanding), 0)::text AS principal_outstanding,
                 COALESCE(SUM(interest_outstanding), 0)::text AS interest_outstanding
          FROM credit.loans
@@ -2381,6 +2385,7 @@ class MembersService {
       total: 0,
       active: 0,
       overdue: 0,
+      active_or_approved: 0,
       principal_outstanding: '0',
       interest_outstanding: '0',
     }
@@ -2410,6 +2415,7 @@ class MembersService {
         total: toInt(loans.total),
         active: toInt(loans.active),
         overdue: toInt(loans.overdue),
+        activeOrApproved: toInt(loans.active_or_approved),
         principalOutstanding: toMoney(loans.principal_outstanding),
         interestOutstanding: toMoney(loans.interest_outstanding),
         totalOutstanding: toMoney(
