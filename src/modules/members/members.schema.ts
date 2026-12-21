@@ -65,6 +65,23 @@ const noteSchema = z.string().trim().max(2000)
 
 const optionalProfileText = (max: number) => z.string().trim().max(max).optional()
 
+const beneficiaryPhoneSchema = z.preprocess(
+  (value) => {
+    if (value === null || value === undefined) return undefined
+    if (typeof value !== 'string') return value
+
+    const digits = value.replace(/[\s\-().]/g, '').trim()
+    return digits.length === 0 ? undefined : digits
+  },
+  z
+    .string()
+    .regex(
+      /^\d{7,15}$/,
+      'El teléfono del beneficiario debe tener entre 7 y 15 dígitos numéricos.',
+    )
+    .optional(),
+)
+
 const beneficiarySchema = z
   .object({
     fullName: z.string().trim().min(2, 'Los nombres y apellidos del beneficiario son obligatorios.').max(280),
@@ -73,6 +90,7 @@ const beneficiarySchema = z
       .trim()
       .regex(/^\d{10}$/, 'La cédula del beneficiario debe tener exactamente 10 dígitos numéricos.'),
     relationship: z.string().trim().max(80).optional().or(z.literal('')),
+    phone: beneficiaryPhoneSchema,
   })
   .strict()
 

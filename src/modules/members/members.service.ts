@@ -244,6 +244,7 @@ export type MemberBeneficiaryDto = {
   fullName: string
   identityNumber: string | null
   relationship: string | null
+  phone: string | null
   updatedAt: string | null
 }
 
@@ -724,12 +725,14 @@ class MembersService {
           full_name: string
           identity_ciphertext: Buffer | null
           relationship: string | null
+          phone: string | null
           updated_at: string | Date | null
         }>
       >(
         `SELECT full_name,
                 identity_ciphertext,
                 relationship,
+                phone,
                 updated_at
            FROM core.member_beneficiaries
           WHERE member_id = $1
@@ -815,6 +818,7 @@ class MembersService {
           fullName: beneficiaryRow.full_name,
           identityNumber: safeDecrypt(beneficiaryRow.identity_ciphertext),
           relationship: beneficiaryRow.relationship,
+          phone: beneficiaryRow.phone ?? null,
           updatedAt: isoDateTime(beneficiaryRow.updated_at),
         }
       : null
@@ -1076,7 +1080,11 @@ class MembersService {
         representedByMemberId: created.representedByMemberId,
         isSocio15Septiembre: created.isSocio15Septiembre,
         beneficiary: input.beneficiary
-          ? { fullName: input.beneficiary.fullName, relationship: input.beneficiary.relationship ?? null }
+          ? {
+              fullName: input.beneficiary.fullName,
+              relationship: input.beneficiary.relationship ?? null,
+              phone: input.beneficiary.phone ?? null,
+            }
           : null,
         authorizationAccepted: input.authorizationAccepted ?? false,
         termsAccepted: input.termsAccepted ?? false,
@@ -1593,16 +1601,18 @@ class MembersService {
     const identityNumber = input.identityNumber.replace(/\D/g, '')
     const fullName = input.fullName.trim()
     const relationship = input.relationship?.trim() || null
+    const phone = input.phone?.trim() || null
 
     await manager.query(
       `INSERT INTO core.member_beneficiaries
-         (member_id, full_name, identity_ciphertext, identity_last4, relationship)
-       VALUES ($1::uuid, $2, $3, $4, $5)
+         (member_id, full_name, identity_ciphertext, identity_last4, relationship, phone)
+       VALUES ($1::uuid, $2, $3, $4, $5, $6)
        ON CONFLICT (member_id) DO UPDATE
          SET full_name = EXCLUDED.full_name,
              identity_ciphertext = EXCLUDED.identity_ciphertext,
              identity_last4 = EXCLUDED.identity_last4,
              relationship = EXCLUDED.relationship,
+             phone = EXCLUDED.phone,
              updated_at = now()`,
       [
         memberId,
@@ -1610,6 +1620,7 @@ class MembersService {
         encryptPii(identityNumber),
         identityNumber.slice(-4),
         relationship,
+        phone,
       ],
     )
   }
