@@ -47,6 +47,43 @@ export class Meeting {
   @Column({ name: 'agenda', type: 'jsonb' })
   agenda!: unknown
 
+  /** Datos oficiales de la convocatoria (plantilla imprimible de Secretaría). */
+  @Column({ name: 'nature', type: 'varchar', length: 80, nullable: true })
+  nature!: string | null
+
+  @Column({ name: 'address', type: 'varchar', length: 300, nullable: true })
+  address!: string | null
+
+  @Column({ name: 'reference', type: 'varchar', length: 300, nullable: true })
+  reference!: string | null
+
+  @Column({ name: 'agenda_items', type: 'jsonb', nullable: true })
+  agendaItems!: unknown
+
+  @Column({ name: 'attendance_note', type: 'text', nullable: true })
+  attendanceNote!: string | null
+
+  @Column({ name: 'issued_city', type: 'varchar', length: 120, nullable: true })
+  issuedCity!: string | null
+
+  @Column({ name: 'issued_date', type: 'date', nullable: true })
+  issuedDate!: string | null
+
+  @Column({ name: 'signer_name', type: 'varchar', length: 180, nullable: true })
+  signerName!: string | null
+
+  @Column({ name: 'signer_role', type: 'varchar', length: 120, nullable: true })
+  signerRole!: string | null
+
+  @Column({ name: 'has_second_signer', type: 'boolean', default: false })
+  hasSecondSigner!: boolean
+
+  @Column({ name: 'second_signer_name', type: 'varchar', length: 180, nullable: true })
+  secondSignerName!: string | null
+
+  @Column({ name: 'second_signer_role', type: 'varchar', length: 120, nullable: true })
+  secondSignerRole!: string | null
+
   @Column({ name: 'confirmation_deadline', type: 'timestamptz', nullable: true })
   confirmationDeadline!: Date | null
 

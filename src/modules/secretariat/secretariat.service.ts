@@ -111,6 +111,19 @@ type MeetingRow = {
   location: string | null
   status: string
   description: string | null
+  agenda: unknown
+  nature: string | null
+  address: string | null
+  reference: string | null
+  agenda_items: unknown
+  attendance_note: string | null
+  issued_city: string | null
+  issued_date: Date | string | null
+  signer_name: string | null
+  signer_role: string | null
+  has_second_signer: boolean | null
+  second_signer_name: string | null
+  second_signer_role: string | null
   fine_amount: string | null
   created_at: Date | string | null
   attendance_count: string
@@ -229,6 +242,38 @@ function normalizeMeetingType(value: string): 'ORDINARIA' | 'EXTRAORDINARIA' {
 
 function meetingTypeCode(tipo: 'ORDINARIA' | 'EXTRAORDINARIA'): string {
   return tipo === 'EXTRAORDINARIA' ? 'extraordinary' : 'ordinary'
+}
+
+function normalizeConvocationType(value: string | null | undefined): 'ORDINARIA' | 'EXTRAORDINARIA' {
+  const normalized = (value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+  return normalized.includes('extra') ? 'EXTRAORDINARIA' : 'ORDINARIA'
+}
+
+function normalizeAgendaItems(value: unknown): string[] {
+  let source = value
+  if (typeof source === 'string') {
+    try {
+      source = JSON.parse(source)
+    } catch {
+      return []
+    }
+  }
+  if (!Array.isArray(source)) return []
+  return source
+    .map((item) => {
+      if (typeof item === 'string') return item.trim()
+      if (item && typeof item === 'object') {
+        const record = item as Record<string, unknown>
+        const candidate = record.title ?? record.text ?? record.description ?? record.label
+        return typeof candidate === 'string' ? candidate.trim() : ''
+      }
+      return ''
+    })
+    .filter(Boolean)
 }
 
 function meetingEstado(status: string): 'PROGRAMADA' | 'CERRADA' | 'CANCELADA' {
@@ -491,6 +536,19 @@ class SecretariatService {
               meeting.location,
               meeting.status::text AS status,
               meeting.description,
+              meeting.agenda,
+              meeting.nature,
+              meeting.address,
+              meeting.reference,
+              meeting.agenda_items,
+              meeting.attendance_note,
+              meeting.issued_city,
+              meeting.issued_date,
+              meeting.signer_name,
+              meeting.signer_role,
+              meeting.has_second_signer,
+              meeting.second_signer_name,
+              meeting.second_signer_role,
               meeting.fine_amount::text AS fine_amount,
               meeting.created_at,
               (
@@ -541,6 +599,8 @@ class SecretariatService {
     const substitute = Number(row.substitute_count ?? 0)
     const justified = Number(row.justified_count ?? 0)
     const unjustified = Number(row.unjustified_count ?? 0)
+    const agendaItems = normalizeAgendaItems(row.agenda_items)
+    const fallbackAgenda = normalizeAgendaItems(row.agenda)
 
     return {
       id: row.id,
@@ -548,12 +608,26 @@ class SecretariatService {
       meetingType: row.meeting_type,
       tipo,
       tipoLabel: tipo === 'EXTRAORDINARIA' ? 'Extraordinaria' : 'Ordinaria',
+      type: tipo === 'EXTRAORDINARIA' ? 'Extraordinaria' : 'Ordinaria',
       fecha,
       hora,
       startsAt: isoDateTime(row.starts_at),
       endsAt: isoDateTime(row.ends_at),
       mode: row.mode,
       location: row.location,
+      place: row.location,
+      nature: row.nature,
+      address: row.address,
+      reference: row.reference,
+      agendaItems: agendaItems.length > 0 ? agendaItems : fallbackAgenda,
+      attendanceNote: row.attendance_note,
+      issuedCity: row.issued_city,
+      issuedDate: dateOnly(row.issued_date),
+      signerName: row.signer_name,
+      signerRole: row.signer_role,
+      hasSecondSigner: Boolean(row.has_second_signer),
+      secondSignerName: row.second_signer_name,
+      secondSignerRole: row.second_signer_role,
       status: row.status,
       estado: meetingEstado(row.status),
       description: row.description,
@@ -617,8 +691,11 @@ class SecretariatService {
         moneyToCents(requestedFine) !== moneyToCents(configuredFineAmount)
           ? requestedFine
           : null
-      const tipo = input.tipo
+      const tipo = input.tipo ?? normalizeConvocationType(input.type)
       const now = new Date()
+      const place = (input.lugar ?? input.place)?.trim() || null
+      const agendaItems = normalizeAgendaItems(input.agendaItems)
+      const hasSecondSigner = Boolean(input.hasSecondSigner)
 
       const meeting = await manager.save(
         manager.create(Meeting, {
@@ -629,9 +706,21 @@ class SecretariatService {
           startsAt,
           endsAt: null,
           mode: 'in_person',
-          location: input.lugar?.trim() || null,
+          location: place,
           description: input.descripcion?.trim() || null,
-          agenda: [],
+          agenda: agendaItems,
+          nature: input.nature?.trim() || null,
+          address: input.address?.trim() || null,
+          reference: input.reference?.trim() || null,
+          agendaItems,
+          attendanceNote: input.attendanceNote?.trim() || null,
+          issuedCity: input.issuedCity?.trim() || null,
+          issuedDate: input.issuedDate?.trim() || null,
+          signerName: input.signerName?.trim() || null,
+          signerRole: input.signerRole?.trim() || null,
+          hasSecondSigner,
+          secondSignerName: hasSecondSigner ? input.secondSignerName?.trim() || null : null,
+          secondSignerRole: hasSecondSigner ? input.secondSignerRole?.trim() || null : null,
           confirmationDeadline: null,
           status: GovernanceMeetingStatus.PUBLISHED,
           publishedAt: now,
@@ -711,14 +800,62 @@ class SecretariatService {
         )
       }
 
+      const currentDate = meetingDateParts(meeting.startsAt)
+      const nextFecha = input.fecha ?? currentDate.fecha
+      const nextIssuedDate =
+        input.issuedDate !== undefined ? input.issuedDate : dateOnly(meeting.issuedDate)
+      if (nextIssuedDate && nextIssuedDate > nextFecha) {
+        throw new AppError(
+          422,
+          'CONVOCATION_ISSUED_AFTER_MEETING',
+          'La fecha de emisión no puede ser posterior a la fecha de la asamblea.',
+        )
+      }
+
       if (input.fecha !== undefined || input.hora !== undefined) {
-        const current = meetingDateParts(meeting.startsAt)
-        meeting.startsAt = startsAtFromLocal(input.fecha ?? current.fecha, input.hora ?? current.hora)
+        meeting.startsAt = startsAtFromLocal(nextFecha, input.hora ?? currentDate.hora)
       }
       if (input.titulo !== undefined) meeting.title = input.titulo
-      if (input.tipo !== undefined) meeting.meetingType = meetingTypeCode(input.tipo)
-      if (input.lugar !== undefined) meeting.location = input.lugar?.trim() || null
+      if (input.tipo !== undefined || input.type !== undefined) {
+        meeting.meetingType = meetingTypeCode(input.tipo ?? input.type ?? 'ORDINARIA')
+      }
+      if (input.lugar !== undefined || input.place !== undefined) {
+        const nextPlace = input.lugar !== undefined ? input.lugar : input.place
+        meeting.location = nextPlace?.trim() || null
+      }
       if (input.descripcion !== undefined) meeting.description = input.descripcion?.trim() || null
+      if (input.nature !== undefined) meeting.nature = input.nature?.trim() || null
+      if (input.address !== undefined) meeting.address = input.address?.trim() || null
+      if (input.reference !== undefined) meeting.reference = input.reference?.trim() || null
+      if (input.agendaItems !== undefined) {
+        const agendaItems = normalizeAgendaItems(input.agendaItems)
+        meeting.agendaItems = agendaItems
+        meeting.agenda = agendaItems
+      }
+      if (input.attendanceNote !== undefined) {
+        meeting.attendanceNote = input.attendanceNote?.trim() || null
+      }
+      if (input.issuedCity !== undefined) meeting.issuedCity = input.issuedCity?.trim() || null
+      if (input.issuedDate !== undefined) meeting.issuedDate = input.issuedDate?.trim() || null
+      if (input.signerName !== undefined) meeting.signerName = input.signerName?.trim() || null
+      if (input.signerRole !== undefined) meeting.signerRole = input.signerRole?.trim() || null
+      if (input.hasSecondSigner !== undefined) {
+        meeting.hasSecondSigner = Boolean(input.hasSecondSigner)
+      }
+      if (input.secondSignerName !== undefined) {
+        meeting.secondSignerName = meeting.hasSecondSigner
+          ? input.secondSignerName?.trim() || null
+          : null
+      }
+      if (input.secondSignerRole !== undefined) {
+        meeting.secondSignerRole = meeting.hasSecondSigner
+          ? input.secondSignerRole?.trim() || null
+          : null
+      }
+      if (input.hasSecondSigner !== undefined && !meeting.hasSecondSigner) {
+        meeting.secondSignerName = null
+        meeting.secondSignerRole = null
+      }
 
       if (input.montoMulta !== undefined) {
         const configuredFineAmount = await this.configuredFineAmount(manager, associationId)

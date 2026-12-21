@@ -65,19 +65,94 @@ const meetingTypeSchema = z
   .transform((value) => value.toUpperCase())
   .pipe(z.enum(SECRETARIAT_MEETING_TYPES))
 
-// ------------------------------ Reuniones ---------------------------------
+// ------------------------- Convocatorias / Reuniones -----------------------
+
+const convocationTypeAliasSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(35)
+  .transform((value) => {
+    const normalized = value
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim()
+      .toLowerCase()
+    return normalized.includes('extra') ? 'EXTRAORDINARIA' : 'ORDINARIA'
+  })
+
+const convocationAgendaItemSchema = z
+  .string()
+  .trim()
+  .min(1, 'Cada punto del orden del día debe tener contenido.')
+  .max(2000)
+
+const convocationAgendaSchema = z
+  .array(convocationAgendaItemSchema)
+  .min(1, 'Agrega al menos un punto en el orden del día.')
+  .max(80, 'El orden del día admite como máximo 80 puntos.')
+
+const convocationFields = {
+  type: convocationTypeAliasSchema.optional(),
+  nature: z.string().trim().max(80).optional().nullable(),
+  place: z.string().trim().max(250).optional().nullable(),
+  address: z.string().trim().max(300).optional().nullable(),
+  reference: z.string().trim().max(300).optional().nullable(),
+  agendaItems: convocationAgendaSchema.optional(),
+  attendanceNote: z.string().trim().max(4000).optional().nullable(),
+  issuedCity: z.string().trim().max(120).optional().nullable(),
+  issuedDate: calendarDateSchema.optional().nullable(),
+  signerName: z.string().trim().max(180).optional().nullable(),
+  signerRole: z.string().trim().max(120).optional().nullable(),
+  hasSecondSigner: z.boolean().optional(),
+  secondSignerName: z.string().trim().max(180).optional().nullable(),
+  secondSignerRole: z.string().trim().max(120).optional().nullable(),
+}
 
 export const createSecretariatMeetingSchema = z
   .object({
     titulo: z.string().trim().min(3, 'El título debe tener al menos 3 caracteres.').max(180),
     fecha: calendarDateSchema,
     hora: timeSchema,
-    tipo: meetingTypeSchema,
+    tipo: meetingTypeSchema.optional(),
     montoMulta: nonNegativeMoneySchema.optional().nullable(),
     lugar: z.string().trim().max(250).optional().nullable(),
     descripcion: z.string().trim().max(2000).optional().nullable(),
+    ...convocationFields,
   })
   .strict()
+  .superRefine((value, ctx) => {
+    if (!value.tipo && !value.type) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['tipo'],
+        message: 'Selecciona el tipo de asamblea (Ordinaria o Extraordinaria).',
+      })
+    }
+    if (value.issuedDate && value.issuedDate > value.fecha) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['issuedDate'],
+        message: 'La fecha de emisión no puede ser posterior a la fecha de la asamblea.',
+      })
+    }
+    if (value.hasSecondSigner) {
+      if (!value.secondSignerName?.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['secondSignerName'],
+          message: 'Ingresa el nombre del segundo firmante.',
+        })
+      }
+      if (!value.secondSignerRole?.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['secondSignerRole'],
+          message: 'Ingresa el cargo del segundo firmante.',
+        })
+      }
+    }
+  })
 
 export const updateSecretariatMeetingSchema = z
   .object({
@@ -88,8 +163,34 @@ export const updateSecretariatMeetingSchema = z
     montoMulta: nonNegativeMoneySchema.optional().nullable(),
     lugar: z.string().trim().max(250).optional().nullable(),
     descripcion: z.string().trim().max(2000).optional().nullable(),
+    ...convocationFields,
   })
   .strict()
+  .superRefine((value, ctx) => {
+    if (value.issuedDate && value.fecha && value.issuedDate > value.fecha) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['issuedDate'],
+        message: 'La fecha de emisión no puede ser posterior a la fecha de la asamblea.',
+      })
+    }
+    if (value.hasSecondSigner) {
+      if (!value.secondSignerName?.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['secondSignerName'],
+          message: 'Ingresa el nombre del segundo firmante.',
+        })
+      }
+      if (!value.secondSignerRole?.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['secondSignerRole'],
+          message: 'Ingresa el cargo del segundo firmante.',
+        })
+      }
+    }
+  })
   .refine((value) => Object.keys(value).length > 0, 'Envía al menos un campo para actualizar.')
 
 // ------------------------------ Asistencia ---------------------------------
