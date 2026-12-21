@@ -86,6 +86,24 @@ const TERMINAL_STATUSES = new Set<CoreMemberStatus>([
   CoreMemberStatus.INACTIVO_LIQUIDADO,
 ])
 
+function assertStatusTransition(from: CoreMemberStatus, to: CoreMemberStatus): void {
+  const allowed = STATUS_TRANSITIONS[from] ?? []
+
+  if (!allowed.includes(to)) {
+    throw new AppError(
+      422,
+      'INVALID_STATUS_TRANSITION',
+      `No se puede cambiar el estado de membresía de "${from}" a "${to}".`,
+      [
+        {
+          field: 'status',
+          message: `Transiciones permitidas desde "${from}": ${allowed.join(', ') || 'ninguna'}.`,
+        },
+      ],
+    )
+  }
+}
+
 const DOCUMENT_STORAGE_ROOT =
   process.env.MEMBER_DOCUMENTS_DIR?.trim() ||
   path.join(process.cwd(), 'storage', 'member-documents')
@@ -1171,6 +1189,14 @@ class MembersService {
         )
       }
 
+      const previousStatus = member.status
+      const nextStatus = input.status ?? previousStatus
+      const statusChanged = nextStatus !== previousStatus
+
+      if (statusChanged) {
+        assertStatusTransition(previousStatus, nextStatus)
+      }
+
       const before = await this.auditSnapshot(manager, member)
 
       await this.applyPersonData(manager, member.person, input)
@@ -1206,6 +1232,15 @@ class MembersService {
         input.authorizationAccepted || input.termsAccepted
           ? new Date()
           : member.authorizationAcceptedAt
+      const statusEffectiveOn = statusChanged ? todayIso() : dateOnly(member.statusSince)
+      const nextStatusSince = statusChanged
+        ? dateAtStart(statusEffectiveOn)
+        : member.statusSince
+      const nextEndedOn = statusChanged
+        ? TERMINAL_STATUSES.has(nextStatus)
+          ? statusEffectiveOn
+          : null
+        : member.endedOn
 
       if (input.beneficiary) {
         await this.saveBeneficiary(manager, memberId, input.beneficiary)
@@ -1213,16 +1248,22 @@ class MembersService {
 
       await manager.query(
         `UPDATE core.members
-            SET is_socio_15_septiembre = $2,
-                represented_by_member_id = $3,
-                authorization_accepted = $4,
-                terms_accepted = $5,
-                authorization_accepted_at = $6,
+            SET status = $2,
+                status_since = $3,
+                ended_on = $4,
+                is_socio_15_septiembre = $5,
+                represented_by_member_id = $6,
+                authorization_accepted = $7,
+                terms_accepted = $8,
+                authorization_accepted_at = $9,
                 version = version + 1,
                 updated_at = now()
           WHERE id = $1`,
         [
           memberId,
+          nextStatus,
+          nextStatusSince,
+          nextEndedOn,
           nextIsSocio15Septiembre,
           nextRepresentedByMemberId,
           nextAuthorizationAccepted,
@@ -1230,6 +1271,9 @@ class MembersService {
           nextAcceptedAt,
         ],
       )
+      member.status = nextStatus
+      member.statusSince = nextStatusSince
+      member.endedOn = nextEndedOn
       member.isSocio15Septiembre = nextIsSocio15Septiembre
       member.representedByMemberId = nextRepresentedByMemberId
       member.authorizationAccepted = nextAuthorizationAccepted
@@ -1238,9 +1282,46 @@ class MembersService {
       member.version += 1
       member.updatedAt = new Date()
 
+      let statusEventId: string | null = null
+      if (statusChanged) {
+        const contributionMisses = await manager.count(ContributionMissEvent, {
+          where: { memberId, isCounted: true },
+        })
+
+        const statusEvent = await manager.save(
+          manager.create(MemberStatusEvent, {
+            memberId,
+            fromStatus: previousStatus,
+            toStatus: nextStatus,
+            reason:
+              input.reason?.trim().slice(0, 180) ||
+              'Cambio de estado desde la edición del socio',
+            contributionMissesAtDecision: contributionMisses,
+            effectiveOn: statusEffectiveOn,
+            decidedBy: context.actorUserId,
+            recordedAt: new Date(),
+            note: input.note?.trim() || null,
+          }),
+        )
+        statusEventId = statusEvent.id
+      }
+
       const after = await this.auditSnapshot(manager, member)
 
-      return { before, after }
+      return {
+        before,
+        after,
+        statusChange: statusChanged
+          ? {
+              previousStatus,
+              status: nextStatus,
+              statusSince: isoDateTime(nextStatusSince),
+              endedOn: nextEndedOn,
+              effectiveOn: statusEffectiveOn,
+              statusEventId,
+            }
+          : null,
+      }
     })
 
     await auditService.record({
@@ -1258,6 +1339,34 @@ class MembersService {
       ipAddress: context.ipAddress,
       userAgent: context.userAgent,
     })
+
+    if (snapshots.statusChange) {
+      await auditService.record({
+        associationId,
+        actorUserId: context.actorUserId,
+        actorRoles: context.actorRoles,
+        eventType: 'member.status_changed',
+        entitySchema: 'core',
+        entityTable: 'members',
+        entityId: memberId,
+        before: {
+          status: snapshots.statusChange.previousStatus,
+        },
+        after: {
+          status: snapshots.statusChange.status,
+          statusSince: snapshots.statusChange.statusSince,
+          endedOn: snapshots.statusChange.endedOn,
+          effectiveOn: snapshots.statusChange.effectiveOn,
+          statusEventId: snapshots.statusChange.statusEventId,
+        },
+        reason:
+          input.reason?.trim().slice(0, 180) ||
+          'Cambio de estado desde la edición del socio',
+        requestId: context.requestId,
+        ipAddress: context.ipAddress,
+        userAgent: context.userAgent,
+      })
+    }
 
     return this.getDetail(memberId, associationId)
   }
@@ -1294,21 +1403,7 @@ class MembersService {
         )
       }
 
-      const allowed = STATUS_TRANSITIONS[member.status] ?? []
-
-      if (!allowed.includes(input.status)) {
-        throw new AppError(
-          422,
-          'INVALID_STATUS_TRANSITION',
-          `No se puede cambiar el estado de membresía de "${member.status}" a "${input.status}".`,
-          [
-            {
-              field: 'status',
-              message: `Transiciones permitidas desde "${member.status}": ${allowed.join(', ') || 'ninguna'}.`,
-            },
-          ],
-        )
-      }
+      assertStatusTransition(member.status, input.status)
 
       const effectiveOn = input.effectiveOn ?? todayIso()
       const contributionMisses =

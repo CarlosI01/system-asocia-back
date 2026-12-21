@@ -364,9 +364,12 @@ membersRouter.get(
  *     summary: Actualizar datos del socio y de su persona
  *     description: |
  *       Requiere `members.manage`. Actualiza nombre, nacimiento, identificación
- *       cifrada y contactos cifrados. No permite modificar saldos, contadores ni
- *       el estado de membresía; el estado se cambia con el comando dedicado.
- *       Acepta `version` para control de concurrencia optimista.
+ *       cifrada y contactos cifrados. No permite modificar saldos ni contadores.
+ *       Si se envía `status`, lo valida contra el enum real de `core.members` y
+ *       las transiciones permitidas; cuando cambia, actualiza `status_since` y
+ *       `ended_on`, agrega un evento en `core.member_status_events` (sin borrar
+ *       el historial) y audita `member.status_changed`. Acepta `version` para
+ *       control de concurrencia optimista.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -390,6 +393,7 @@ membersRouter.get(
  *               email: { type: string, format: email }
  *               phone: { type: string }
  *               address: { type: string }
+ *               status: { type: string, enum: [active, warning, suspended, withdrawn, deceased, pending, inactivo_liquidado], description: 'Opcional. Cambia el estado de membresía si la transición es válida; "Inactivo" corresponde a withdrawn.' }
  *               contacts:
  *                 type: array
  *                 items:

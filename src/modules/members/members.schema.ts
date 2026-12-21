@@ -302,8 +302,11 @@ export const updateMemberSchema = z
     beneficiary: beneficiarySchema.optional(),
     authorizationAccepted: z.boolean().optional(),
     termsAccepted: z.boolean().optional(),
+    /** Permite cambiar el estado desde la edición del socio usando el enum real de `core.members.status`. */
+    status: z.nativeEnum(CoreMemberStatus).optional(),
     version: z.coerce.number().int().min(1).optional(),
     reason: z.string().trim().max(500).optional(),
+    note: noteSchema.optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
