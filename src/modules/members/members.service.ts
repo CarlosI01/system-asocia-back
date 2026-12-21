@@ -1488,26 +1488,10 @@ class MembersService {
     associationId: string,
     recommendedByMemberId: string | undefined,
   ): Promise<string | null> {
+    // El patrocinador/referente histórico es opcional: no se exige en el alta
+    // ni bloquea el registro del socio. Si se envía, se valida que exista y
+    // esté activo; si se omite, se guarda como nulo.
     if (!recommendedByMemberId) {
-      // Regla de arranque: solo se permite alta sin patrocinador cuando no
-      // existe ningún socio registrado en toda la base de datos.
-      const existingMembers = await manager.count(Member)
-
-      if (existingMembers > 0) {
-        throw new AppError(
-          422,
-          'SPONSOR_REQUIRED',
-          'Selecciona al socio activo que patrocina o respalda al nuevo integrante.',
-          [
-            {
-              field: 'recommendedByMemberId',
-              message:
-                'Solo el primer socio fundador puede registrarse sin socio patrocinador cuando no existen socios previos.',
-            },
-          ],
-        )
-      }
-
       return null
     }
 

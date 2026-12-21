@@ -130,8 +130,8 @@ function validateNameShape(
  *   y única en la base de datos;
  * - nombres, apellidos, correo, teléfono (10 dígitos) y fecha de nacimiento
  *   obligatorios, con edad mínima de 18 años;
- * - el socio patrocinador/referente se exige en el servicio salvo cuando no
- *   existe ningún socio previo (primer socio fundador).
+ * - el socio representante (`representedByMemberId`) y el patrocinador
+ *   histórico (`recommendedByMemberId`) son opcionales y no bloquean el alta.
  *
  * Se conserva `personId`/`name` para compatibilidad con integraciones previas.
  */
@@ -139,6 +139,7 @@ export const createMemberSchema = z
   .object({
     personId: z.string().uuid().optional(),
     ...baseMemberFields,
+    /** Patrocinador histórico opcional: se conserva por compatibilidad, no se exige en el alta. */
     recommendedByMemberId: z
       .string()
       .uuid('El socio patrocinador debe ser un UUID válido.')
