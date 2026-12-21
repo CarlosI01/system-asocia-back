@@ -143,6 +143,7 @@ export const createMemberSchema = z
       .string()
       .uuid('El socio patrocinador debe ser un UUID válido.')
       .optional(),
+    /** Campo histórico opcional: ya no se exige en el alta. */
     isSocio15Septiembre: z.boolean().optional(),
     representedByMemberId: z
       .string()
@@ -246,20 +247,6 @@ export const createMemberSchema = z
       })
     }
 
-    if (data.isSocio15Septiembre === undefined) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['isSocio15Septiembre'],
-        message: 'Indica si es socio de la asociación 15 de septiembre.',
-      })
-    } else if (data.isSocio15Septiembre === false && !data.representedByMemberId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['representedByMemberId'],
-        message: 'Selecciona al socio que lo(a) representa.',
-      })
-    }
-
     if (data.authorizationAccepted !== true) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -294,6 +281,7 @@ export const updateMemberSchema = z
     city: optionalProfileText(120),
     province: optionalProfileText(120),
     contacts: z.array(contactSchema).max(20).optional(),
+    /** Campo histórico opcional: no condiciona el guardado ni exige representante. */
     isSocio15Septiembre: z.boolean().optional(),
     representedByMemberId: z
       .string()
@@ -336,14 +324,6 @@ export const updateMemberSchema = z
           message,
         })
       }
-    }
-
-    if (data.isSocio15Septiembre === false && !data.representedByMemberId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['representedByMemberId'],
-        message: 'Selecciona al socio que lo(a) representa.',
-      })
     }
 
     if (data.authorizationAccepted === false) {

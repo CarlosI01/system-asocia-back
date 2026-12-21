@@ -959,14 +959,13 @@ class MembersService {
         input.recommendedByMemberId,
       )
 
-      const representedByMemberId =
-        input.isSocio15Septiembre === false
-          ? await this.resolveRepresentative(
-              manager,
-              associationId,
-              input.representedByMemberId,
-            )
-          : null
+      const representedByMemberId = input.representedByMemberId
+        ? await this.resolveRepresentative(
+            manager,
+            associationId,
+            input.representedByMemberId,
+          )
+        : null
 
       const person = await this.resolvePersonForCreate(manager, associationId, input)
       const contactSpecs = this.contactSpecsFrom(input)
@@ -1207,16 +1206,11 @@ class MembersService {
       })
 
       let nextRepresentedByMemberId = member.representedByMemberId
-      if (input.isSocio15Septiembre === true) {
-        nextRepresentedByMemberId = null
-      } else if (
-        input.isSocio15Septiembre === false ||
-        input.representedByMemberId !== undefined
-      ) {
+      if (input.representedByMemberId !== undefined) {
         nextRepresentedByMemberId = await this.resolveRepresentative(
           manager,
           associationId,
-          input.representedByMemberId ?? member.representedByMemberId ?? undefined,
+          input.representedByMemberId,
           memberId,
         )
       }
