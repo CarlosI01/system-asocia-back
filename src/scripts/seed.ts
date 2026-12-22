@@ -14,8 +14,11 @@ import {
   ensureRoleCatalog,
 } from '../modules/auth/bootstrap.service'
 import { configurationService } from '../modules/configuration/configuration.service'
+import { medioPagoFor } from '../modules/finance/finance.constants'
+import { getFundForUpdate, nextReceiptNumber } from '../modules/finance/ledger.service'
 import { addDaysIso, addMonthsIso } from '../modules/credit/credit.constants'
 import { ensureFinanceCatalog } from '../modules/finance/finance.bootstrap'
+import { initialContributionConfig } from '../modules/members/initial-contribution'
 import { normalizeEmail } from '../utils/crypto'
 
 process.env.LOG_LEVEL = process.env.LOG_LEVEL ?? 'warn'
@@ -29,8 +32,9 @@ process.env.LOG_LEVEL = process.env.LOG_LEVEL ?? 'warn'
  *    permisos.
  * 3. Carga un escenario integral de 30 socios para probar de inmediato:
  *    directiva, tesorería, comité de crédito, auditoría, estados de membresía,
- *    cuentas SEPS, fondo voluntario, rendimientos, cartera al día y en mora,
- *    garantías solidarias, solicitudes, gobernanza y expediente documental.
+ *    Aporte Inicial único de USD 20.00, Ahorro Mensual de USD 25.00 en cuentas
+ *    SEPS, cartera al día y en mora, garantías solidarias, solicitudes,
+ *    gobernanza y expediente documental. Sin rendimientos ni retiros negativos.
  *
  * Usa la API real del proyecto en un servidor efímero para que comprobantes,
  * asientos, bloqueos de garantías, auditoría e idempotencia se generen con las
@@ -500,11 +504,8 @@ type SeedStatusScenario = {
   effectiveOn?: string
 }
 
-type SeedVoluntaryPlan = {
-  amount: string
-  monthsAgo: number
-  reference: string
-}
+const INITIAL_CONTRIBUTION_MONTHLY_AMOUNT = '20.00'
+const MONTHLY_SAVINGS_AMOUNT = '25.00'
 
 const MEMBER_STATUS_SCENARIOS: Record<string, SeedStatusScenario> = {
   veronica: {
@@ -582,70 +583,6 @@ const CERTIFICATE_HISTORY: Record<string, number[]> = {
   pedro: [2, 1, 0],
 }
 
-const ORDINARY_HISTORY: Record<string, number[]> = {
-  admin: [2, 1, 0],
-  tesorero: [2, 1, 0],
-  comite: [2, 1, 0],
-  auditor: [2, 1, 0],
-  luis: [2, 1, 0],
-  carmen: [2, 1, 0],
-  manuel: [2, 1, 0],
-  ana: [2, 1, 0],
-  jorge: [2, 1, 0],
-  patricia: [1, 0],
-  martha: [2, 1, 0],
-  ramon: [2, 1, 0],
-  gladys: [2, 1, 0],
-  wilmer: [2, 1, 0],
-  sonia: [2, 1, 0],
-  freddy: [2, 1],
-  narcisa: [2, 1, 0],
-  bolivar: [2, 1],
-  johanna: [2, 1],
-  kleber: [2, 1, 0],
-  miriam: [0],
-  angel: [0],
-  veronica: [],
-  hector: [],
-  rosa: [],
-  juan: [2, 1],
-  auxiliadora: [2, 1],
-  segundo: [2, 1],
-  mercedes: [2, 1, 0],
-  pedro: [2, 1, 0],
-}
-
-const ORDINARY_AMOUNT: Record<string, string> = {
-  mercedes: '40.00',
-  pedro: '40.00',
-}
-
-const ORDINARY_WITHDRAWALS: Record<string, string> = {
-  bolivar: '30.00',
-  johanna: '20.00',
-  freddy: '10.00',
-  mercedes: '120.00',
-  pedro: '120.00',
-}
-
-const VOLUNTARY_PLANS: Record<string, SeedVoluntaryPlan> = {
-  luis: { amount: '400.00', monthsAgo: 5, reference: 'FV-LUIS-2026-07' },
-  manuel: { amount: '150.00', monthsAgo: 3, reference: 'FV-MANUEL-2026-09' },
-  jorge: { amount: '1200.00', monthsAgo: 3, reference: 'FV-JORGE-2026-09' },
-  patricia: { amount: '800.00', monthsAgo: 2, reference: 'FV-PATRICIA-2026-10' },
-  martha: { amount: '400.00', monthsAgo: 2, reference: 'FV-MARTHA-2026-10' },
-  ramon: { amount: '800.00', monthsAgo: 2, reference: 'FV-RAMON-2026-10' },
-  gladys: { amount: '1200.00', monthsAgo: 1, reference: 'FV-GLADYS-2026-11' },
-  sonia: { amount: '150.00', monthsAgo: 1, reference: 'FV-SONIA-2026-11' },
-  freddy: { amount: '50.00', monthsAgo: 1, reference: 'FV-FREDDY-2026-11' },
-  narcisa: { amount: '1200.00', monthsAgo: 1, reference: 'FV-NARCISA-2026-11' },
-  bolivar: { amount: '800.00', monthsAgo: 1, reference: 'FV-BOLIVAR-2026-11' },
-  johanna: { amount: '400.00', monthsAgo: 1, reference: 'FV-JOHANNA-2026-11' },
-  kleber: { amount: '150.00', monthsAgo: 1, reference: 'FV-KLEBER-2026-11' },
-  miriam: { amount: '50.00', monthsAgo: 1, reference: 'FV-MIRIAM-2026-11' },
-  angel: { amount: '50.00', monthsAgo: 1, reference: 'FV-ANGEL-2026-11' },
-}
-
 /**
  * Orden de borrado compatible con las claves foráneas. No se tocan:
  * core.associations, core.configuration, auth.roles, auth.permissions,
@@ -668,8 +605,9 @@ const CLEANUP_STATEMENTS: string[] = [
 
   // Movimientos de ahorro y asignaciones que apuntan a comprobantes y asientos.
   'DELETE FROM core.member_documents',
-  'DELETE FROM savings.savings_entries',
+  'DELETE FROM finance.member_initial_contributions',
   'DELETE FROM finance.profit_distribution_allocations',
+  'DELETE FROM savings.savings_entries',
   'DELETE FROM finance.payment_allocations',
   'DELETE FROM finance.payment_receipts',
 
@@ -853,7 +791,8 @@ async function bootstrapCatalog(): Promise<{ associationId: string; associationC
     )
 
     const configuration = await configurationService.getOrCreate(manager, association.id)
-    configuration.montoAportacionMensual = '25.00'
+    configuration.montoAportacionMensual = MONTHLY_SAVINGS_AMOUNT
+    configuration.montoAportacionInicial = INITIAL_CONTRIBUTION_MONTHLY_AMOUNT
     configuration.permiteExcepcionMonto = false
     configuration.mesCierreAnual = 12
     configuration.montoMinimoFondoVoluntario = '50.00'
@@ -1039,7 +978,6 @@ async function main(): Promise<void> {
 
   const today = todayIso()
   const period = currentPeriod()
-  const previousPeriod = monthsAgoPeriod(1)
 
   const tokenUsers = new Map<string, SeedUser>()
   const tokenAliases = new Map<string, string>()
@@ -1176,7 +1114,7 @@ async function main(): Promise<void> {
           memberId: member.memberId,
           accountType: 'contribution_certificate',
           direction: 'deposit',
-          amount: '25.00',
+          amount: MONTHLY_SAVINGS_AMOUNT,
           method: 'cash',
           valueDate: paidAt,
           period: contributionPeriod,
@@ -1186,52 +1124,78 @@ async function main(): Promise<void> {
       )
     }
 
-    async function recordOrdinary(
-      member: CreatedMember,
-      valueDate: string,
-      amount: string,
-      note: string,
-    ): Promise<void> {
-      await api(
-        'POST',
-        '/savings/account-movements',
-        treasurerToken,
-        {
-          memberId: member.memberId,
-          accountType: 'ordinary_savings',
-          direction: 'deposit',
-          amount,
-          method: 'bank_transfer',
-          valueDate,
-          note,
-        },
-        { 'Idempotency-Key': `real-ordinary-${member.key}-${valueDate}` },
-      )
-    }
+    // Aporte Inicial único y no reembolsable de USD 20.00 para cada socio
+    // admitido. Se registra con fecha de ingreso (siempre anterior al primer
+    // Ahorro Mensual) y con el mismo desglose/comprobante COM que usa el alta
+    // administrativa. Los prospectos pendientes no lo tienen.
+    const initialContribution = initialContributionConfig(INITIAL_CONTRIBUTION_MONTHLY_AMOUNT)
+    let initialContributionsCreated = 0
+    await AppDataSource.transaction(async (manager) => {
+      const savingsFund = await getFundForUpdate(manager, associationId, 'savings')
+      for (const spec of SEED_USERS) {
+        if ((MEMBER_STATUS_SCENARIOS[spec.key]?.status ?? 'active') === 'pending') continue
+        const member = memberByKey.get(spec.key)!
+        const existing = await manager.query<Array<{ id: string }>>(
+          `SELECT id
+             FROM finance.member_initial_contributions
+            WHERE member_id = $1
+            LIMIT 1`,
+          [member.memberId],
+        )
+        if (existing[0]) continue
 
-    async function recordVoluntary(
-      member: CreatedMember,
-      valueDate: string,
-      amount: string,
-      reference: string,
-    ): Promise<void> {
-      await api(
-        'POST',
-        '/savings/account-movements',
-        treasurerToken,
-        {
-          memberId: member.memberId,
-          accountType: 'voluntary_credit_fund',
-          direction: 'deposit',
-          amount,
-          method: 'bank_transfer',
-          valueDate,
-          externalReference: reference,
-          note: 'Depósito al Fondo Voluntario para Crédito',
-        },
-        { 'Idempotency-Key': `real-voluntary-${member.key}-${valueDate}` },
-      )
-    }
+        const method = 'cash'
+        const receiptNumber = await nextReceiptNumber(manager, associationId)
+        const receiptRows = await manager.query<Array<{ id: string }>>(
+          `INSERT INTO finance.payment_receipts
+             (association_id, fund_id, member_id, receipt_number, payment_kind,
+              gross_amount, payment_method, medio_pago, capital_amount,
+              interest_amount, penalty_amount, admin_fee_amount,
+              external_reference, received_on, status, received_by, confirmed_by,
+              confirmed_at, journal_entry_id)
+           VALUES ($1, $2, $3, $4, 'initial_contribution', $5, $6, $7, $8,
+                   '0.00', '0.00', $9, NULL, $10::date, 'confirmed', $11, $11,
+                   now(), NULL)
+           RETURNING id`,
+          [
+            associationId,
+            savingsFund.id,
+            member.memberId,
+            receiptNumber,
+            initialContribution.totalAmount,
+            method,
+            medioPagoFor(method),
+            initialContribution.netAmount,
+            initialContribution.insuranceAmount,
+            spec.joinedOn,
+            adminUserId,
+          ],
+        )
+        await manager.query(
+          `INSERT INTO finance.member_initial_contributions
+             (association_id, member_id, receipt_id, receipt_number, payment_date,
+              total_amount, insurance_amount, net_amount, payment_method,
+              external_reference, created_by)
+           VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8, $9, NULL, $10)`,
+          [
+            associationId,
+            member.memberId,
+            receiptRows[0]!.id,
+            receiptNumber,
+            spec.joinedOn,
+            initialContribution.totalAmount,
+            initialContribution.insuranceAmount,
+            initialContribution.netAmount,
+            method,
+            adminUserId,
+          ],
+        )
+        initialContributionsCreated += 1
+      }
+    })
+    log(
+      `Aporte Inicial de USD ${initialContribution.totalAmount} registrado para ${initialContributionsCreated} socios`,
+    )
 
     if (!resume) {
     // Datos completos del socio: nombres, cédula, teléfono y dirección.
@@ -1387,7 +1351,7 @@ async function main(): Promise<void> {
     log('Historial EN_REVISION -> ACTIVO y prospectos pendientes registrados')
 
     // ---------------------------------------------------------------
-    // 2. Cuentas SEPS: certificados, ahorro ordinario y atrasos.
+    // 2. Cuentas SEPS: Ahorro Mensual en Certificados de Aportación y atrasos.
     // ---------------------------------------------------------------
     for (const spec of SEED_USERS) {
       const member = memberByKey.get(spec.key)!
@@ -1403,43 +1367,8 @@ async function main(): Promise<void> {
             : `Aportación histórica de ${contributionPeriod}`,
         )
       }
-
-      const ordinaryMonths = ORDINARY_HISTORY[spec.key] ?? []
-      for (const offset of ordinaryMonths) {
-        const ordinaryPeriod = monthsAgoPeriod(offset)
-        await recordOrdinary(
-          member,
-          offset === 0 ? today : `${ordinaryPeriod}-15`,
-          ORDINARY_AMOUNT[spec.key] ?? '50.00',
-          `Ahorro ordinario de ${spanishMonth(ordinaryPeriod)}`,
-        )
-      }
     }
-    log('Certificados, ahorro ordinario e historial de aportaciones cargados')
-
-    // Retiros parciales de ahorro ordinario (diciembre es mes de cierre).
-    for (const [key, amount] of Object.entries(ORDINARY_WITHDRAWALS)) {
-      const member = memberByKey.get(key)!
-      await api(
-        'POST',
-        '/savings/account-movements',
-        treasurerToken,
-        {
-          memberId: member.memberId,
-          accountType: 'ordinary_savings',
-          direction: 'withdrawal',
-          amount,
-          method: 'cash',
-          valueDate: today,
-          note:
-            key === 'mercedes' || key === 'pedro'
-              ? 'Liquidación de ahorro ordinario por retiro definitivo'
-              : 'Retiro parcial de ahorro ordinario en cierre anual',
-        },
-        { 'Idempotency-Key': `real-ordinary-withdrawal-${key}` },
-      )
-    }
-    log('Retiros parciales y liquidaciones de ahorro ordinario generados')
+    log('Ahorro Mensual de USD 25.00 y historial de aportaciones cargados')
     }
 
     // Cuotas vencidas de meses anteriores para los socios en atraso.
@@ -1481,21 +1410,8 @@ async function main(): Promise<void> {
     const retiredKeys = ['mercedes', 'pedro']
     for (const key of retiredKeys) {
       const member = memberByKey.get(key)!
-      const receipts = await AppDataSource.query<Array<{ id: string }>>(
-        `SELECT id
-           FROM finance.payment_receipts
-          WHERE member_id = $1
-            AND payment_kind IN ('savings_contribution', 'contribution')
-            AND status = 'confirmed'
-          ORDER BY received_on ASC`,
-        [member.memberId],
-      )
-      for (const receipt of receipts) {
-        await api('POST', `/savings/contributions/${receipt.id}/reverse`, adminToken, {
-          reason: 'Devolución de Certificados de Aportación por retiro definitivo del socio.',
-          reversedAt: '2026-11-25',
-        })
-      }
+      // El Aporte Inicial es no reembolsable y el historial positivo de Ahorro
+      // Mensual se conserva; solo se cierran sus cuentas SEPS por retiro.
       await AppDataSource.query(
         `UPDATE savings.member_savings_accounts
             SET status = 'closed',
@@ -1505,24 +1421,10 @@ async function main(): Promise<void> {
         [member.memberId],
       )
     }
-    log('Cuotas vencidas y liquidación de socios retirados registradas')
+    log('Cuotas vencidas y cierre de cuentas de socios retirados registrados')
 
     // ---------------------------------------------------------------
-    // 3. Fondo Voluntario: 15 socios, montos y fechas valor distintos.
-    // ---------------------------------------------------------------
-    for (const [key, plan] of Object.entries(VOLUNTARY_PLANS)) {
-      const member = memberByKey.get(key)!
-      await recordVoluntary(
-        member,
-        addMonthsIso(today, -plan.monthsAgo),
-        plan.amount,
-        plan.reference,
-      )
-    }
-    log(`Fondo Voluntario cargado para ${Object.keys(VOLUNTARY_PLANS).length} socios`)
-
-    // ---------------------------------------------------------------
-    // 4. Política de crédito y operaciones de cartera.
+    // 3. Política de crédito y operaciones de cartera.
     // ---------------------------------------------------------------
     const policyResponse = await api('POST', '/credit/policies', adminToken, {
       code: 'CR-AGRO-2026',
@@ -1659,11 +1561,13 @@ async function main(): Promise<void> {
       })
 
       // El Comité sesiona de lunes a jueves. Para que el seed sea reproducible
-      // cualquier día, la aprobación de Comité se registra directamente y la
-      // aprobación final de Presidencia sí pasa por la API del flujo.
+      // cualquier día, el dictamen favorable del Comité se registra directamente
+      // y deja la solicitud en revisión de Gerencia; la aprobación de Gerencia y
+      // el desembolso sí pasan por la API real del flujo vigente.
+      const committeeNote = 'Aprobado por el Comité de Crédito (seed)'
       await AppDataSource.query(
         `UPDATE credit.loan_applications
-            SET status = 'aprobado_comite'::credit.application_status,
+            SET status = 'en_revision_gerencia'::credit.application_status,
                 recommended_amount = $2::numeric
           WHERE id = $1`,
         [applicationId, input.amount],
@@ -1671,18 +1575,18 @@ async function main(): Promise<void> {
       await AppDataSource.query(
         `INSERT INTO credit.application_decisions
            (application_id, decided_by, decision, stage, amount_approved, reason, decided_at)
-         VALUES ($1, $2, 'approved', 'committee', $3::numeric, $4, now())`,
-        [applicationId, adminUserId, input.amount, 'Aprobado por el Comité de Crédito (seed)'],
+         VALUES ($1, $2, 'approved', 'comite', $3::numeric, $4, now())`,
+        [applicationId, adminUserId, input.amount, committeeNote],
       )
       await AppDataSource.query(
         `INSERT INTO credit.application_status_events
            (application_id, from_status, to_status, action, actor_user_id, public_note, occurred_at)
-         VALUES ($1, 'pendiente_comite', 'aprobado_comite', 'committee_approved', $2, $3, now())`,
-        [applicationId, adminUserId, 'Aprobado por el Comité de Crédito (seed)'],
+         VALUES ($1, 'recibida_comite', 'en_revision_gerencia', 'committee_forwarded', $2, $3, now())`,
+        [applicationId, adminUserId, committeeNote],
       )
-      await api('POST', `/credit/applications/${applicationId}/presidency-decision`, adminToken, {
+      await api('POST', `/credit/applications/${applicationId}/management-review`, adminToken, {
         decision: 'approve',
-        note: 'Aprobación final de Presidencia',
+        observation: 'Aprobación de Gerencia para desembolso (seed)',
         amountApproved: input.amount,
       })
 
@@ -1858,6 +1762,14 @@ async function main(): Promise<void> {
       })
       const applicationId = String(created.data.id)
 
+      for (const documentType of ['solicitud_credito', 'cedula', 'planilla_luz'] as const) {
+        await api('POST', `/credit/applications/${applicationId}/documents`, committeeToken, {
+          documentType,
+          reference: `Seed ${documentType} · ${member.memberCode}`,
+          notes: 'Documento registrado por el seed de escenario.',
+        })
+      }
+
       // Se fuerza el envío a evaluación aun cuando la regla de negocio marque
       // al socio como no elegible: el objetivo del escenario es que el Comité
       // vea la solicitud con mora o fuera de política y pueda rechazarla.
@@ -1929,47 +1841,12 @@ async function main(): Promise<void> {
     })
     log(`Solicitud rechazada en historial ${rejectedApplication}`)
 
-    // ---------------------------------------------------------------
-    // 5. Rendimientos: lote acreditado y período listo para simular.
-    // ---------------------------------------------------------------
-    await api(
-      'POST',
-      '/treasury/movements',
-      adminToken,
-      {
-        fund: 'loan',
-        type: 'income',
-        amount: '2500.00',
-        description: 'Ingresos financieros del ejercicio 2026 para distribución de rendimientos',
-        occurredAt: '2026-01-15',
-        method: 'bank_transfer',
-        externalReference: 'ING-REND-2026-001',
-      },
-      { 'Idempotency-Key': 'real-treasury-income-2026' },
-    )
-    const profitPost = await api(
-      'POST',
-      '/credit/profit-distributions',
-      adminToken,
-      {
-        period: '2026-08',
-        totalAmount: '15.00',
-        notes: 'Rendimiento del capital voluntario de AS-005 (julio-agosto 2026).',
-      },
-      { 'Idempotency-Key': 'real-profit-2026-08' },
-    )
-    log(`Lote de rendimientos acreditado ${profitPost.data.batchNumber}`)
-
-    const preview = await api('POST', '/credit/profit-distributions/preview', adminToken, {
-      period: previousPeriod,
-      totalAmount: '600.00',
-    })
-    log(
-      `Período ${preview.data.period} listo para simular: ${(preview.data.allocations as Json[]).length} socios`,
-    )
+    // No se generan rendimientos ni retiros parciales de prueba: además de no
+    // corresponder a las reglas vigentes de la Caja, generaban movimientos
+    // negativos y montos ajenos al Ahorro Mensual de USD 25.00.
 
     // ---------------------------------------------------------------
-    // 6. Cambio de estado de suspendidos y retirados.
+    // 5. Cambio de estado de suspendidos y retirados.
     // ---------------------------------------------------------------
     for (const spec of SEED_USERS) {
       const scenario = MEMBER_STATUS_SCENARIOS[spec.key]
@@ -2220,19 +2097,77 @@ async function main(): Promise<void> {
     if (check.meetings < 2 || check.minutes < 1) {
       throw new Error('No se generaron las dos asambleas con acta cerrada.')
     }
-    if (check.profit_batches < 1 || check.profit_allocations < 1) {
-      throw new Error('No se generó el lote de rendimientos acreditado.')
+    if (check.profit_batches !== 0 || check.profit_allocations !== 0) {
+      throw new Error('El seed no debe generar rendimientos ni distribuciones de utilidades.')
     }
 
-    const profitRow = await AppDataSource.query<Array<{ batch_number: string; allocated_amount: string }>>(
-      `SELECT batch.batch_number, allocation.allocated_amount::text
-         FROM finance.profit_distribution_allocations allocation
-         INNER JOIN finance.profit_distribution_batches batch
-           ON batch.id = allocation.batch_id
-        WHERE allocation.member_id = $1
-        LIMIT 1`,
-      [luis.memberId],
+    const compliance = await AppDataSource.query<Array<{
+      negative_entries: number
+      non_monthly_entries: number
+      active_members: number
+      active_with_initial: number
+      active_wrong_initial: number
+      active_initial_after_first: number
+    }>>(
+      `SELECT
+         (SELECT COUNT(*)::int
+            FROM savings.savings_entries
+           WHERE signed_amount < 0
+              OR movement_type NOT IN ('contribution')
+              OR signed_amount <> 25.00) AS non_monthly_entries,
+         (SELECT COUNT(*)::int
+            FROM savings.savings_entries
+           WHERE signed_amount < 0) AS negative_entries,
+         (SELECT COUNT(*)::int
+            FROM core.members
+           WHERE status = 'active') AS active_members,
+         (SELECT COUNT(*)::int
+            FROM core.members member
+            INNER JOIN finance.member_initial_contributions initial
+              ON initial.member_id = member.id
+           WHERE member.status = 'active') AS active_with_initial,
+         (SELECT COUNT(*)::int
+            FROM core.members member
+            INNER JOIN finance.member_initial_contributions initial
+              ON initial.member_id = member.id
+           WHERE member.status = 'active'
+             AND initial.total_amount <> 20.00) AS active_wrong_initial,
+         (SELECT COUNT(*)::int
+            FROM core.members member
+            INNER JOIN finance.member_initial_contributions initial
+              ON initial.member_id = member.id
+           WHERE member.status = 'active'
+             AND EXISTS (
+               SELECT 1
+                 FROM savings.savings_entries entry
+                 INNER JOIN savings.member_savings_accounts account
+                   ON account.id = entry.savings_account_id
+                WHERE account.member_id = member.id
+                  AND entry.movement_type = 'contribution'
+                  AND entry.value_date < initial.payment_date
+             )) AS active_initial_after_first`,
     )
+    const rules = compliance[0]!
+    if (rules.negative_entries !== 0 || rules.non_monthly_entries !== 0) {
+      throw new Error(
+        `Movimientos de ahorro inválidos: negativos=${rules.negative_entries}; fuera de Ahorro Mensual de USD 25.00=${rules.non_monthly_entries}.`,
+      )
+    }
+    if (rules.active_with_initial !== rules.active_members) {
+      throw new Error(
+        `Aporte Inicial incompleto: activos=${rules.active_members}; con Aporte Inicial=${rules.active_with_initial}.`,
+      )
+    }
+    if (rules.active_wrong_initial !== 0) {
+      throw new Error(
+        `Aporte Inicial con monto distinto de USD 20.00: ${rules.active_wrong_initial} socio(s).`,
+      )
+    }
+    if (rules.active_initial_after_first !== 0) {
+      throw new Error(
+        `Aporte Inicial posterior al primer Ahorro Mensual: ${rules.active_initial_after_first} socio(s).`,
+      )
+    }
 
     const summary = {
       associations: 1,
@@ -2249,21 +2184,15 @@ async function main(): Promise<void> {
       savingsEntries: check.savings_entries,
       receipts: check.receipts,
       receiptsSequential: check.receipts === check.receipt_max,
+      initialContributions: rules.active_with_initial,
       loans: check.loans,
       applications: check.applications,
       meetings: check.meetings,
       minutes: check.minutes,
-      profitBatches: check.profit_batches,
-      profitAllocations: check.profit_allocations,
       ledgerDebits: money(debits),
       ledgerCredits: money(credits),
       blockedDebtor: `${luis.memberCode} (${luisAvailable.toFixed(2)})`,
       blockedGuarantor: `${manuel.memberCode} (${manuelAvailable.toFixed(2)})`,
-      luisProfit: profitRow[0]
-        ? `${profitRow[0].batch_number} · USD ${money(profitRow[0].allocated_amount)}`
-        : 'Sin rendimiento',
-      profitPreviewPeriod: preview.data.period,
-      profitPreviewAllocations: (preview.data.allocations as Json[]).length,
     }
 
     console.log('\n=== Credenciales principales del escenario ===')

@@ -81,7 +81,7 @@ export class SystemConfiguration {
     type: 'numeric',
     precision: 12,
     scale: 2,
-    default: 50,
+    default: 20,
   })
   montoAportacionInicial!: string
 

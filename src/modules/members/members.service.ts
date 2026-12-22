@@ -1014,6 +1014,7 @@ class MembersService {
              ON receipt.journal_entry_id = journal.id
             AND receipt.member_id = account.member_id
           WHERE account.member_id = $1
+            AND account.account_type = 'contribution_certificate'
           ORDER BY entry.value_date DESC, entry.recognized_at DESC, entry.id DESC`,
         [memberId],
       ),

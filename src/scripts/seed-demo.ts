@@ -472,18 +472,18 @@ async function main(): Promise<void> {
       await recordContribution(baseMember, pastPeriod, '25.00')
     }
 
-    // Aportaciones del período actual: algunas completas y otras parciales.
+    // Aportaciones del período actual: Ahorro Mensual completo de USD 25.00.
     if (demoMembers.get('maria')) await recordContribution(demoMembers.get('maria')!, period, '25.00')
-    if (demoMembers.get('carlos')) await recordContribution(demoMembers.get('carlos')!, period, '10.00')
+    if (demoMembers.get('carlos')) await recordContribution(demoMembers.get('carlos')!, period, '25.00')
     if (demoMembers.get('ana')) await recordContribution(demoMembers.get('ana')!, period, '25.00')
-    if (demoMembers.get('jorge')) await recordContribution(demoMembers.get('jorge')!, period, '10.00')
-    if (demoMembers.get('patricia')) await recordContribution(demoMembers.get('patricia')!, period, '10.00')
+    if (demoMembers.get('jorge')) await recordContribution(demoMembers.get('jorge')!, period, '25.00')
+    if (demoMembers.get('patricia')) await recordContribution(demoMembers.get('patricia')!, period, '25.00')
     await recordContribution(
       { id: socioMemberId, memberCode: 'AS-002', email: 'socio@asocia.demo.ec' },
       period,
-      '10.00',
+      '25.00',
     )
-    log('Aportaciones pagadas y parciales del período')
+    log('Aportaciones del Ahorro Mensual del período registradas')
 
     // Políticas de crédito.
     const policyDefinitions = [

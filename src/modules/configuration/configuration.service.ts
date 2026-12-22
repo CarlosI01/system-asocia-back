@@ -11,7 +11,7 @@ import type { AuditContext } from '../audit/audit.context'
 import type { UpdateConfigurationInput } from './configuration.schema'
 
 const DEFAULT_MONTHLY_AMOUNT = '25.00'
-const DEFAULT_INITIAL_CONTRIBUTION_AMOUNT = '50.00'
+const DEFAULT_INITIAL_CONTRIBUTION_AMOUNT = '20.00'
 const DEFAULT_EXCEPTION_ALLOWED = true
 const DEFAULT_CLOSING_MONTH = 12
 const DEFAULT_VOLUNTARY_MINIMUM = '0.00'

@@ -6,7 +6,7 @@ import { centsToMoney, moneyToCents } from '../finance/finance.constants'
  * del total; el operador no edita el monto desde el formulario de alta y el
  * backend siempre calcula el desglose con el monto configurado.
  */
-export const INITIAL_CONTRIBUTION_TOTAL_AMOUNT = '50.00'
+export const INITIAL_CONTRIBUTION_TOTAL_AMOUNT = '20.00'
 export const INITIAL_CONTRIBUTION_INSURANCE_AMOUNT = '5.00'
 
 export type InitialContributionConfig = {
