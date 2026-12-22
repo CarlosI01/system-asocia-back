@@ -428,6 +428,36 @@ membersRouter.get(
   membersController.get,
 )
 
+/**
+ * @openapi
+ * /api/v1/members/{memberId}/savings-history:
+ *   get:
+ *     tags: [Members]
+ *     summary: Aporte inicial e historial de ahorros del socio
+ *     description: |
+ *       Solo lectura. Devuelve el resumen del aporte inicial, el total ahorrado
+ *       y la lista de movimientos del socio ordenada por fecha descendente.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: memberId
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *     responses:
+ *       200: { description: Resumen e historial de ahorros del socio }
+ *       403: { description: Permiso insuficiente (`FORBIDDEN`) }
+ *       404: { description: Socio inexistente en la organización }
+ */
+membersRouter.get(
+  '/:memberId/savings-history',
+  authenticateJwt,
+  requireSelfOrPermission(['members.manage', 'members.read'], {
+    memberIdParam: 'memberId',
+  }),
+  membersController.savingsHistory,
+)
+
 membersRouter.patch(
   '/:memberId',
   authenticateJwt,

@@ -386,6 +386,25 @@ export type MemberDetailDto = {
   } | null
 }
 
+export type MemberSavingsHistoryItem = {
+  id: string
+  date: string
+  type: string
+  amount: string
+  description: string | null
+  reference: string | null
+}
+
+export type MemberSavingsHistoryDto = {
+  summary: {
+    initialContributionAmount: string
+    initialContributionDate: string | null
+    totalSavings: string
+    movementsCount: number
+  }
+  movements: MemberSavingsHistoryItem[]
+}
+
 export type MemberInitialCredentials = {
   username: string
   temporaryPassword: string
@@ -929,6 +948,113 @@ class MembersService {
             mustChangePassword: userCredential?.mustReset ?? false,
           }
         : null,
+    }
+  }
+
+  async getSavingsHistory(
+    memberId: string,
+    associationId: string,
+  ): Promise<MemberSavingsHistoryDto> {
+    const memberRows = await AppDataSource.query<Array<{ id: string }>>(
+      `SELECT id
+         FROM core.members
+        WHERE id = $1
+          AND association_id = $2`,
+      [memberId, associationId],
+    )
+
+    if (!memberRows[0]) {
+      throw new AppError(404, 'MEMBER_NOT_FOUND', 'El socio no existe en esta organización.')
+    }
+
+    const [initialRows, movementRows] = await Promise.all([
+      AppDataSource.query<
+        Array<{
+          id: string
+          receipt_number: string
+          payment_date: string | Date
+          total_amount: string
+        }>
+      >(
+        `SELECT id,
+                receipt_number,
+                payment_date,
+                total_amount::text AS total_amount
+           FROM finance.member_initial_contributions
+          WHERE member_id = $1
+            AND association_id = $2
+          ORDER BY created_at DESC
+          LIMIT 1`,
+        [memberId, associationId],
+      ),
+      AppDataSource.query<
+        Array<{
+          id: string
+          movement_type: string
+          signed_amount: string
+          value_date: string | Date
+          description: string | null
+          reference: string | null
+        }>
+      >(
+        `SELECT entry.id,
+                entry.movement_type,
+                entry.signed_amount::text AS signed_amount,
+                entry.value_date,
+                COALESCE(entry.note, journal.description) AS description,
+                COALESCE(receipt.receipt_number, journal.entry_number) AS reference
+           FROM savings.savings_entries entry
+           INNER JOIN savings.member_savings_accounts account
+             ON account.id = entry.savings_account_id
+           LEFT JOIN finance.journal_lines line
+             ON line.id = entry.journal_line_id
+           LEFT JOIN finance.journal_entries journal
+             ON journal.id = line.journal_entry_id
+           LEFT JOIN finance.payment_receipts receipt
+             ON receipt.journal_entry_id = journal.id
+            AND receipt.member_id = account.member_id
+          WHERE account.member_id = $1
+          ORDER BY entry.value_date DESC, entry.recognized_at DESC, entry.id DESC`,
+        [memberId],
+      ),
+    ])
+
+    const initialRow = initialRows[0]
+    const movements: MemberSavingsHistoryItem[] = movementRows.map((row) => ({
+      id: row.id,
+      date: dateOnly(row.value_date),
+      type: row.movement_type,
+      amount: toMoney(row.signed_amount),
+      description: row.description,
+      reference: row.reference,
+    }))
+
+    if (initialRow) {
+      movements.push({
+        id: `initial-${initialRow.id}`,
+        date: dateOnly(initialRow.payment_date),
+        type: 'initial_contribution',
+        amount: toMoney(initialRow.total_amount),
+        description: 'Aporte inicial',
+        reference: initialRow.receipt_number,
+      })
+    }
+
+    movements.sort((left, right) => right.date.localeCompare(left.date))
+
+    const totalSavings = movements.reduce(
+      (sum, movement) => sum + Number(movement.amount || 0),
+      0,
+    )
+
+    return {
+      summary: {
+        initialContributionAmount: initialRow ? toMoney(initialRow.total_amount) : '0.00',
+        initialContributionDate: initialRow ? dateOnly(initialRow.payment_date) : null,
+        totalSavings: toMoney(totalSavings),
+        movementsCount: movements.length,
+      },
+      movements,
     }
   }
 

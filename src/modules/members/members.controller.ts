@@ -94,6 +94,15 @@ export const membersController = {
     res.status(200).json({ data, traceId: req.traceId })
   }),
 
+  savingsHistory: asyncHandler(async (req, res) => {
+    const data = await membersService.getSavingsHistory(
+      memberIdFrom(req),
+      associationIdFrom(req),
+    )
+
+    res.status(200).json({ data, traceId: req.traceId })
+  }),
+
   create: asyncHandler(async (req, res) => {
     const data = await membersService.create(
       associationIdFrom(req),
