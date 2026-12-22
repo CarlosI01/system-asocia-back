@@ -22,12 +22,15 @@ export function initialContributionConfig(
   totalAmount: string = INITIAL_CONTRIBUTION_TOTAL_AMOUNT,
 ): InitialContributionConfig {
   const totalCents = moneyToCents(totalAmount)
-  const insuranceCents = moneyToCents(INITIAL_CONTRIBUTION_INSURANCE_AMOUNT)
-  const netCents = totalCents - insuranceCents
+  const configuredInsuranceCents = moneyToCents(INITIAL_CONTRIBUTION_INSURANCE_AMOUNT)
 
-  if (!Number.isFinite(totalCents) || totalCents <= 0 || insuranceCents < 0 || netCents < 0) {
+  if (!Number.isFinite(totalCents) || totalCents < 0 || configuredInsuranceCents < 0) {
     throw new Error('Configuración inválida de Aportación Inicial y Seguro de Desgravamen.')
   }
+
+  const insuranceCents =
+    totalCents === 0 ? 0 : Math.min(configuredInsuranceCents, totalCents)
+  const netCents = totalCents - insuranceCents
 
   return {
     label: 'Aportación Inicial',

@@ -29,6 +29,7 @@ export type ConfigurationDto = {
   associationId: string
   montoAportacionMensual: string
   montoAportacionInicial: string
+  initialContributionAmount: string
   permiteExcepcionMonto: boolean
   mesCierreAnual: number
   montoMinimoFondoVoluntario: string
@@ -44,13 +45,16 @@ export type ConfigurationDto = {
 }
 
 function toDto(row: SystemConfiguration): ConfigurationDto {
+  const initialContributionAmount = Number(
+    row.montoAportacionInicial ?? DEFAULT_INITIAL_CONTRIBUTION_AMOUNT,
+  ).toFixed(2)
+
   return {
     id: row.id,
     associationId: row.associationId,
     montoAportacionMensual: Number(row.montoAportacionMensual).toFixed(2),
-    montoAportacionInicial: Number(
-      row.montoAportacionInicial ?? DEFAULT_INITIAL_CONTRIBUTION_AMOUNT,
-    ).toFixed(2),
+    montoAportacionInicial: initialContributionAmount,
+    initialContributionAmount,
     permiteExcepcionMonto: row.permiteExcepcionMonto,
     mesCierreAnual: Number(row.mesCierreAnual),
     montoMinimoFondoVoluntario: Number(
@@ -161,8 +165,10 @@ class ConfigurationService {
       if (input.montoAportacionMensual !== undefined) {
         current.montoAportacionMensual = input.montoAportacionMensual
       }
-      if (input.montoAportacionInicial !== undefined) {
-        current.montoAportacionInicial = input.montoAportacionInicial
+      const initialContributionAmount =
+        input.initialContributionAmount ?? input.montoAportacionInicial
+      if (initialContributionAmount !== undefined) {
+        current.montoAportacionInicial = initialContributionAmount
       }
       if (input.permiteExcepcionMonto !== undefined) {
         current.permiteExcepcionMonto = input.permiteExcepcionMonto

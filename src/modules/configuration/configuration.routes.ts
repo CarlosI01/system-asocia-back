@@ -41,3 +41,9 @@ configurationRouter.put(
   requireAnyPermission('members.manage', 'savings.collect', 'governance.manage'),
   configurationController.update,
 )
+configurationRouter.patch(
+  '/',
+  authenticateJwt,
+  requireAnyPermission('members.manage', 'savings.collect', 'governance.manage'),
+  configurationController.update,
+)

@@ -1769,6 +1769,9 @@ class MembersService {
     const breakdown = initialContributionConfig(
       Number(configuration.montoAportacionInicial).toFixed(2),
     )
+    if (Number(breakdown.totalAmount) <= 0) {
+      return null
+    }
     const method = input.initialContributionMethod ?? 'cash'
     const externalReference = input.initialContributionReference?.trim() || null
     const fund = await getFundForUpdate(manager, associationId, 'savings')
