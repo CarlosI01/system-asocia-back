@@ -757,6 +757,33 @@ creditRouter.post(
   creditController.reviewExtensionRequest,
 )
 
+/**
+ * @openapi
+ * /api/v1/credit/nomina:
+ *   get:
+ *     tags: [Credit]
+ *     summary: Nómina de cuotas por cobrar (y saldo de capital pendiente)
+ *     description: |
+ *       Lista las cuotas de los créditos con socio, modalidad, número de cuota,
+ *       plazo, capital, interés, total a pagar y saldo de capital restante.
+ *       Un socio solo ve sus propias cuotas.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: status, schema: { type: string, enum: [por_cobrar, overdue, paid, all] } }
+ *       - { in: query, name: loanId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: memberId, schema: { type: string, format: uuid } }
+ *       - { in: query, name: page, schema: { type: integer, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 50 } }
+ *     responses:
+ *       200: { description: Cuotas paginadas con totales de cobro }
+ */
+creditRouter.get(
+  '/nomina',
+  authenticateJwt,
+  requireAnyPermission('loans.read', 'loans.apply', 'loans.collect'),
+  creditController.getNomina,
+)
+
 export const loansRouter = Router()
 
 /**

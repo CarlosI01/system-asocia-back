@@ -83,6 +83,7 @@ import {
   type ListApplicationsQuery,
   type ListExtensionRequestsQuery,
   type ListLoansQuery,
+  type ListNominaQuery,
   type LoanPaymentInput,
   type PolicyStatusInput,
   type PresidencyDecisionInput,
@@ -2584,6 +2585,9 @@ class CreditService {
           ),
           paidPrincipal: money(row.paid_principal),
           paidInterest: money(row.paid_interest),
+          totalPaid: centsToMoney(
+            moneyToCents(row.paid_principal) + moneyToCents(row.paid_interest),
+          ),
           installments: Number(row.installments),
           paidInstallments: Number(row.paid_installments),
           overdueInstallments: Number(row.overdue_installments),
@@ -4301,6 +4305,9 @@ class CreditService {
           paid_interest: string
           paid_principal: string
           total_payable: string
+          total_paid: string
+          remaining_interest: string
+          remaining_payable: string
         }>
       >(
         `SELECT COUNT(*)::text AS installments,
@@ -4312,15 +4319,35 @@ class CreditService {
                 COALESCE(SUM(planned_interest), 0)::text AS total_interest,
                 COALESCE(SUM(paid_interest), 0)::text AS paid_interest,
                 COALESCE(SUM(paid_principal), 0)::text AS paid_principal,
-                COALESCE(SUM(planned_payment), 0)::text AS total_payable
+                COALESCE(SUM(planned_payment), 0)::text AS total_payable,
+                COALESCE(SUM(paid_principal + paid_interest), 0)::text AS total_paid,
+                COALESCE(SUM(GREATEST(planned_interest - paid_interest, 0)), 0)::text AS remaining_interest,
+                COALESCE(SUM(GREATEST(planned_payment - paid_principal - paid_interest, 0)), 0)::text AS remaining_payable
            FROM credit.loan_installments
           WHERE loan_id = $1`,
         [loanId],
       ),
       this.installmentsForLoan(loanId),
       this.accrualsForLoan(loanId),
-      AppDataSource.query<Array<{ id: string; receipt_number: string; gross_amount: string; received_on: string; status: string }>>(
+      AppDataSource.query<
+        Array<{
+          id: string
+          receipt_number: string
+          gross_amount: string
+          payment_method: string
+          medio_pago: string
+          capital_amount: string
+          interest_amount: string
+          penalty_amount: string
+          received_on: string
+          status: string
+        }>
+      >(
         `SELECT receipt.id, receipt.receipt_number, receipt.gross_amount::text AS gross_amount,
+                receipt.payment_method, receipt.medio_pago,
+                receipt.capital_amount::text AS capital_amount,
+                receipt.interest_amount::text AS interest_amount,
+                receipt.penalty_amount::text AS penalty_amount,
                 receipt.received_on, receipt.status
            FROM finance.payment_receipts receipt
            INNER JOIN finance.payment_allocations allocation ON allocation.receipt_id = receipt.id
@@ -4375,6 +4402,9 @@ class CreditService {
         totalInterest: money(summary?.total_interest),
         paidInterest: money(summary?.paid_interest),
         paidPrincipal: money(summary?.paid_principal),
+        totalPaid: money(summary?.total_paid),
+        remainingInterest: money(summary?.remaining_interest),
+        remainingPayable: money(summary?.remaining_payable),
         totalPayable: money(summary?.total_payable),
       },
       disbursement: disbursement
@@ -4395,9 +4425,202 @@ class CreditService {
         id: receipt.id,
         receiptNumber: receipt.receipt_number,
         amount: money(receipt.gross_amount),
+        method: receipt.payment_method,
+        medioPago: receipt.medio_pago,
+        capital: money(receipt.capital_amount),
+        interest: money(receipt.interest_amount),
+        penalty: money(receipt.penalty_amount),
         receivedOn: dateOnly(receipt.received_on),
         status: receipt.status,
       })),
+    }
+  }
+
+  /**
+   * Nómina consolidada de cuotas para cobros. Incluye socio, modalidad,
+   * cuota/plazo, capital, interés, total a pagar y saldo de capital restante.
+   */
+  async getNominaCuotas(
+    associationId: string,
+    query: ListNominaQuery,
+    access: { memberId: string | null; canSeeAll: boolean },
+  ) {
+    if (!access.canSeeAll && !access.memberId) {
+      throw new AppError(403, 'FORBIDDEN', 'El usuario no tiene un socio vinculado.')
+    }
+
+    if (!access.canSeeAll && query.memberId && query.memberId !== access.memberId) {
+      throw new AppError(403, 'FORBIDDEN', 'No puedes consultar cuotas de otro socio.')
+    }
+
+    const params: unknown[] = [associationId]
+    const clauses = ['member.association_id = $1']
+
+    const memberFilter = access.canSeeAll ? query.memberId : access.memberId
+    if (memberFilter) {
+      params.push(memberFilter)
+      clauses.push(`loan.member_id = $${params.length}`)
+    }
+
+    if (query.loanId) {
+      params.push(query.loanId)
+      clauses.push(`loan.id = $${params.length}`)
+    }
+
+    const effectiveStatusSql = `CASE
+      WHEN installment.status IN ('paid', 'waived') THEN installment.status::text
+      WHEN installment.due_on < CURRENT_DATE THEN 'overdue'
+      ELSE installment.status::text
+    END`
+
+    if (query.status === 'por_cobrar') {
+      clauses.push(`installment.status NOT IN ('paid', 'waived')`)
+    } else if (query.status === 'overdue') {
+      clauses.push(`installment.status NOT IN ('paid', 'waived')`)
+      clauses.push(`installment.due_on < CURRENT_DATE`)
+    } else if (query.status === 'paid') {
+      clauses.push(`installment.status = 'paid'`)
+    }
+
+    const where = clauses.join(' AND ')
+    const fromSql = `
+      FROM credit.loan_installments installment
+      INNER JOIN credit.loans loan ON loan.id = installment.loan_id
+      INNER JOIN core.members member ON member.id = loan.member_id
+      INNER JOIN core.persons person ON person.id = member.person_id
+     WHERE ${where}`
+
+    const totalsRows = await AppDataSource.query<
+      Array<{
+        total: string
+        pending_amount: string
+        overdue_count: string
+        overdue_amount: string
+      }>
+    >(
+      `SELECT COUNT(*)::text AS total,
+              COALESCE(SUM(GREATEST(installment.planned_payment - installment.paid_principal - installment.paid_interest, 0)), 0)::text AS pending_amount,
+              COUNT(*) FILTER (WHERE (${effectiveStatusSql}) = 'overdue')::text AS overdue_count,
+              COALESCE(SUM(GREATEST(installment.planned_payment - installment.paid_principal - installment.paid_interest, 0))
+                FILTER (WHERE (${effectiveStatusSql}) = 'overdue'), 0)::text AS overdue_amount
+         ${fromSql}`,
+      params,
+    )
+
+    const summary = totalsRows[0]
+    const total = Number(summary?.total ?? 0)
+
+    const rows = await AppDataSource.query<
+      Array<{
+        id: string
+        loan_id: string
+        loan_number: string
+        loan_status: string
+        modalidad_pago: string
+        term_months: number
+        principal_outstanding: string
+        member_id: string
+        member_code: string
+        given_names: string
+        family_names: string
+        installment_no: number
+        due_on: string
+        opening_principal: string
+        planned_principal: string
+        planned_interest: string
+        planned_payment: string
+        paid_principal: string
+        paid_interest: string
+        status: CreditInstallmentStatus
+      }>
+    >(
+      `SELECT installment.id,
+              installment.loan_id,
+              loan.loan_number,
+              loan.status AS loan_status,
+              loan.modalidad_pago,
+              loan.term_months,
+              loan.principal_outstanding::text AS principal_outstanding,
+              member.id AS member_id,
+              member.member_code,
+              person.given_names,
+              person.family_names,
+              installment.installment_no,
+              installment.due_on,
+              installment.opening_principal::text AS opening_principal,
+              installment.planned_principal::text AS planned_principal,
+              installment.planned_interest::text AS planned_interest,
+              installment.planned_payment::text AS planned_payment,
+              installment.paid_principal::text AS paid_principal,
+              installment.paid_interest::text AS paid_interest,
+              installment.status
+         ${fromSql}
+        ORDER BY installment.due_on ASC, loan.loan_number ASC, installment.installment_no ASC
+        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, query.limit, (query.page - 1) * query.limit],
+    )
+
+    const today = todayIso()
+    const todayMs = Date.parse(`${today}T00:00:00.000Z`)
+
+    return {
+      data: rows.map((row) => {
+        const dueOn = dateOnly(row.due_on)
+        const daysUntilDue = Math.round(
+          (Date.parse(`${dueOn}T00:00:00.000Z`) - todayMs) / 86_400_000,
+        )
+        const storedStatus = row.status
+        const effectiveStatus =
+          storedStatus === CreditInstallmentStatus.PAID || storedStatus === CreditInstallmentStatus.WAIVED
+            ? storedStatus
+            : daysUntilDue < 0
+              ? CreditInstallmentStatus.OVERDUE
+              : storedStatus
+        const openingCents = moneyToCents(row.opening_principal)
+        const plannedPrincipalCents = moneyToCents(row.planned_principal)
+        const plannedPaymentCents = moneyToCents(row.planned_payment)
+        const paidPrincipalCents = moneyToCents(row.paid_principal)
+        const paidInterestCents = moneyToCents(row.paid_interest)
+
+        return {
+          id: row.id,
+          loanId: row.loan_id,
+          loanNumber: row.loan_number,
+          loanStatus: row.loan_status,
+          member: {
+            id: row.member_id,
+            memberCode: row.member_code,
+            name: fullName(row),
+          },
+          modalidadPago: row.modalidad_pago,
+          termMonths: Number(row.term_months),
+          loanPrincipalOutstanding: money(row.principal_outstanding),
+          installmentNo: Number(row.installment_no),
+          dueOn,
+          daysUntilDue,
+          openingPrincipal: money(row.opening_principal),
+          plannedPrincipal: money(row.planned_principal),
+          plannedInterest: money(row.planned_interest),
+          plannedPayment: money(row.planned_payment),
+          paidPrincipal: money(row.paid_principal),
+          paidInterest: money(row.paid_interest),
+          paidPayment: centsToMoney(paidPrincipalCents + paidInterestCents),
+          pendingPayment: centsToMoney(
+            Math.max(plannedPaymentCents - paidPrincipalCents - paidInterestCents, 0),
+          ),
+          closingPrincipal: centsToMoney(Math.max(openingCents - plannedPrincipalCents, 0)),
+          status: effectiveStatus,
+        }
+      }),
+      meta: {
+        page: query.page,
+        limit: query.limit,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / query.limit),
+        pendingAmount: money(summary?.pending_amount ?? 0),
+        overdueCount: Number(summary?.overdue_count ?? 0),
+        overdueAmount: money(summary?.overdue_amount ?? 0),
+      },
     }
   }
 
@@ -5768,6 +5991,23 @@ class CreditService {
         plannedPayment: money(row.planned_payment),
         paidPrincipal: money(row.paid_principal),
         paidInterest: money(row.paid_interest),
+        paidPayment: centsToMoney(
+          moneyToCents(row.paid_principal) + moneyToCents(row.paid_interest),
+        ),
+        pendingPayment: centsToMoney(
+          Math.max(
+            moneyToCents(row.planned_payment) -
+              moneyToCents(row.paid_principal) -
+              moneyToCents(row.paid_interest),
+            0,
+          ),
+        ),
+        closingPrincipal: centsToMoney(
+          Math.max(
+            moneyToCents(row.opening_principal) - moneyToCents(row.planned_principal),
+            0,
+          ),
+        ),
         status: effectiveStatus,
         daysUntilDue,
         extensionRequest: row.extension_id

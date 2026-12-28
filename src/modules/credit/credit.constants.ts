@@ -26,8 +26,14 @@ export type PaymentFrequency = (typeof PAYMENT_FREQUENCIES)[number]
 export const PAYMENT_MODALITIES = ['CAPITAL_MAS_INTERES', 'SOLO_INTERES'] as const
 export type PaymentModality = (typeof PAYMENT_MODALITIES)[number]
 
+/**
+ * Traduce la modalidad elegida en la solicitud al método de amortización:
+ * - `SOLO_INTERES`: interés mensual y capital al vencimiento (interés simple).
+ * - `CAPITAL_MAS_INTERES`: sistema alemán, abono fijo a capital e interés
+ *   decreciente sobre el saldo insoluto (capital constante).
+ */
 export function modalityAmortizationMethod(modality: string): AmortizationMethod {
-  return modality === 'SOLO_INTERES' ? 'simple_interest' : 'french'
+  return modality === 'SOLO_INTERES' ? 'simple_interest' : 'constant_principal'
 }
 
 export const CREDIT_ACCOUNT_CODES = {
@@ -195,6 +201,8 @@ export function buildSchedule(input: ScheduleInput): ScheduleRow[] {
       remaining -= plannedPrincipalCents
     }
   } else if (input.amortizationMethod === 'constant_principal') {
+    // Sistema alemán: abono fijo a capital (se ajusta el residuo en la última
+    // cuota) e interés decreciente calculado sobre el saldo pendiente actual.
     const basePrincipal = Math.floor(input.principalCents / periods)
     let allocated = 0
 

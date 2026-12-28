@@ -22,6 +22,7 @@ import {
   listApplicationsQuerySchema,
   listExtensionRequestsQuerySchema,
   listLoansQuerySchema,
+  listNominaQuerySchema,
   loanPaymentSchema,
   managementReviewSchema,
   parseCreditInput,
@@ -49,6 +50,7 @@ import {
   type ListApplicationsQuery,
   type ListExtensionRequestsQuery,
   type ListLoansQuery,
+  type ListNominaQuery,
   type LoanPaymentInput,
   type PolicyStatusInput,
   type PresidencyDecisionInput,
@@ -449,6 +451,21 @@ export const creditController = {
     const query = parseCreditInput(listLoansQuerySchema, req.query) as ListLoansQuery
     const scope = await applicationScope(req)
     const result = await creditService.listLoans(scope.associationId, query, {
+      memberId: scope.memberId,
+      canSeeAll: scope.canSeeAll,
+    })
+
+    res.status(200).json({
+      data: result.data,
+      meta: result.meta,
+      traceId: req.traceId,
+    })
+  }),
+
+  getNomina: asyncHandler(async (req, res) => {
+    const query = parseCreditInput(listNominaQuerySchema, req.query) as ListNominaQuery
+    const scope = await applicationScope(req)
+    const result = await creditService.getNominaCuotas(scope.associationId, query, {
       memberId: scope.memberId,
       canSeeAll: scope.canSeeAll,
     })

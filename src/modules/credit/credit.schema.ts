@@ -501,6 +501,16 @@ export const listLoansQuerySchema = z
   })
   .strict()
 
+export const listNominaQuerySchema = z
+  .object({
+    status: z.enum(['por_cobrar', 'overdue', 'paid', 'all']).default('por_cobrar'),
+    loanId: z.string().uuid().optional(),
+    memberId: z.string().uuid().optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .strict()
+
 export const idParamSchema = z.string().uuid('El identificador debe ser un UUID válido.')
 
 export type CreatePolicyInput = z.infer<typeof createPolicySchema>
@@ -527,6 +537,7 @@ export type ReviewExtensionRequestInput = z.infer<typeof reviewExtensionRequestS
 export type ListExtensionRequestsQuery = z.infer<typeof listExtensionRequestsQuerySchema>
 export type ListApplicationsQuery = z.infer<typeof listApplicationsQuerySchema>
 export type ListLoansQuery = z.infer<typeof listLoansQuerySchema>
+export type ListNominaQuery = z.infer<typeof listNominaQuerySchema>
 
 export function parseCreditInput<T extends z.ZodTypeAny>(schema: T, input: unknown): z.infer<T> {
   const result = schema.safeParse(input)
