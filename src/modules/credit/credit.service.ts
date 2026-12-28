@@ -534,10 +534,10 @@ function amountValue(value: string | null | undefined): string | null {
   return value === null || value === undefined ? null : money(value)
 }
 
-/** Tasa porcentual con precisión de 6 decimales (sin conversión a centavos). */
+/** Tasa porcentual mensual congelada en el crédito (numeric(5,2)). */
 function creditRate(value: unknown): string {
   const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed.toFixed(6) : '0.000000'
+  return Number.isFinite(parsed) ? parsed.toFixed(2) : '0.00'
 }
 
 function reason(
@@ -1077,7 +1077,7 @@ class CreditService {
       Number.isFinite(configuredCreditRate) && configuredCreditRate >= 0 && configuredCreditRate <= 100
     const periodicRate = periodicRateFor({
       interestRatePercent: useConfiguredRate
-        ? configuredCreditRate.toFixed(6)
+        ? configuredCreditRate.toFixed(2)
         : policy.interest_rate_percent,
       ratePeriod: useConfiguredRate ? 'monthly' : policy.interest_rate_period,
       paymentFrequencyMonths: policy.payment_frequency_months,
@@ -4019,7 +4019,7 @@ class CreditService {
           'La tasa de interés mensual configurada para créditos no es válida.',
         )
       }
-      const tasaInteresAplicada = configuredInterestRate.toFixed(6)
+      const tasaInteresAplicada = configuredInterestRate.toFixed(2)
 
       const eligibility = await this.evaluateEligibilityInManager(manager, associationId, {
         memberId: application.memberId,

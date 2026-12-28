@@ -50,7 +50,7 @@ export class Loan {
   interestRatePercent!: string
 
   /** Tasa mensual (%) congelada desde Configuraciones al crear este crédito. */
-  @Column({ name: 'tasa_interes_aplicada', type: 'numeric', precision: 12, scale: 6 })
+  @Column({ name: 'tasa_interes_aplicada', type: 'numeric', precision: 5, scale: 2 })
   tasaInteresAplicada!: string
 
   @Column({ name: 'rate_period', type: 'varchar', length: 12 })
