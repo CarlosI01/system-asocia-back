@@ -34,6 +34,7 @@ import { AppError } from '../../utils/AppError'
 import { decryptPii, hmacHex } from '../../utils/crypto'
 import { auditService } from '../audit/audit.service'
 import type { AuditContext } from '../audit/audit.context'
+import { configurationService } from '../configuration/configuration.service'
 import { notificationsService } from '../notifications/notifications.dispatch'
 import {
   assertPeriodOpen,
@@ -281,6 +282,7 @@ type LoanRow = {
   principal_outstanding: string
   interest_outstanding: string
   interest_rate_percent: string
+  tasa_interes_aplicada: string
   rate_period: string
   rate_convention: string
   amortization_method: string
@@ -530,6 +532,12 @@ function fullName(row: { given_names: string; family_names: string }): string {
 
 function amountValue(value: string | null | undefined): string | null {
   return value === null || value === undefined ? null : money(value)
+}
+
+/** Tasa porcentual con precisión de 6 decimales (sin conversión a centavos). */
+function creditRate(value: unknown): string {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed.toFixed(6) : '0.000000'
 }
 
 function reason(
@@ -1063,9 +1071,15 @@ class CreditService {
       Math.floor(termMonths / Math.max(policy.payment_frequency_months, 1)),
       1,
     )
+    const creditConfiguration = await configurationService.getOrCreate(manager, associationId)
+    const configuredCreditRate = Number(creditConfiguration.tasaInteresCreditoMensual)
+    const useConfiguredRate =
+      Number.isFinite(configuredCreditRate) && configuredCreditRate >= 0 && configuredCreditRate <= 100
     const periodicRate = periodicRateFor({
-      interestRatePercent: policy.interest_rate_percent,
-      ratePeriod: policy.interest_rate_period,
+      interestRatePercent: useConfiguredRate
+        ? configuredCreditRate.toFixed(6)
+        : policy.interest_rate_percent,
+      ratePeriod: useConfiguredRate ? 'monthly' : policy.interest_rate_period,
       paymentFrequencyMonths: policy.payment_frequency_months,
     })
 
@@ -2540,6 +2554,7 @@ class CreditService {
               loan_number: string
               status: string
               modalidad_pago: string
+              tasa_interes_aplicada: string
               disbursed_on: Date | string | null
               maturity_on: Date | string | null
               principal_original: string
@@ -2553,7 +2568,8 @@ class CreditService {
             }>
           >(
             `SELECT loan.application_id, loan.id, loan.loan_number, loan.status,
-                    loan.modalidad_pago, loan.disbursed_on, loan.maturity_on,
+                    loan.modalidad_pago, loan.tasa_interes_aplicada::text AS tasa_interes_aplicada,
+                    loan.disbursed_on, loan.maturity_on,
                     loan.principal_original::text AS principal_original,
                     loan.principal_outstanding::text AS principal_outstanding,
                     loan.interest_outstanding::text AS interest_outstanding,
@@ -2575,6 +2591,7 @@ class CreditService {
           loanNumber: row.loan_number,
           status: row.status,
           modalidadPago: row.modalidad_pago,
+          tasaInteresAplicada: creditRate(row.tasa_interes_aplicada),
           disbursedOn: row.disbursed_on ? dateOnly(row.disbursed_on) : null,
           maturityOn: row.maturity_on ? dateOnly(row.maturity_on) : null,
           principalOriginal: money(row.principal_original),
@@ -3987,6 +4004,23 @@ class CreditService {
         throw new AppError(404, 'CREDIT_POLICY_NOT_FOUND', 'La política de crédito no existe.')
       }
 
+      // La tasa vigente de Configuraciones se congela en el crédito al momento
+      // de crearlo; cambios posteriores no alteran este cronograma.
+      const configuration = await configurationService.getOrCreate(manager, associationId)
+      const configuredInterestRate = Number(configuration.tasaInteresCreditoMensual)
+      if (
+        !Number.isFinite(configuredInterestRate) ||
+        configuredInterestRate < 0 ||
+        configuredInterestRate > 100
+      ) {
+        throw new AppError(
+          422,
+          'INVALID_CREDIT_INTEREST_RATE',
+          'La tasa de interés mensual configurada para créditos no es válida.',
+        )
+      }
+      const tasaInteresAplicada = configuredInterestRate.toFixed(6)
+
       const eligibility = await this.evaluateEligibilityInManager(manager, associationId, {
         memberId: application.memberId,
         policyVersionId: application.policyVersionId,
@@ -4043,8 +4077,8 @@ class CreditService {
         principalCents,
         termMonths: application.termMonths,
         paymentFrequencyMonths: policy.payment_frequency_months,
-        interestRatePercent: policy.interest_rate_percent,
-        ratePeriod: policy.interest_rate_period,
+        interestRatePercent: tasaInteresAplicada,
+        ratePeriod: 'monthly',
         amortizationMethod,
         startDate: input.disbursementDate,
       })
@@ -4061,8 +4095,9 @@ class CreditService {
           principalOriginal: centsToMoney(principalCents),
           principalOutstanding: centsToMoney(principalCents),
           interestOutstanding: '0.00',
-          interestRatePercent: policy.interest_rate_percent,
-          ratePeriod: policy.interest_rate_period,
+          interestRatePercent: tasaInteresAplicada,
+          tasaInteresAplicada,
+          ratePeriod: 'monthly',
           rateConvention: policy.rate_convention,
           amortizationMethod,
           paymentFrequencyMonths: policy.payment_frequency_months,
@@ -4175,6 +4210,7 @@ class CreditService {
           amount,
           modalidadPago,
           amortizationMethod,
+          tasaInteresAplicada,
           actorRole: actorRoleFromContext(context),
           entryNumber,
           journalEntryId: entry.id,
@@ -4517,6 +4553,7 @@ class CreditService {
         loan_number: string
         loan_status: string
         modalidad_pago: string
+        tasa_interes_aplicada: string
         term_months: number
         principal_outstanding: string
         member_id: string
@@ -4539,6 +4576,7 @@ class CreditService {
               loan.loan_number,
               loan.status AS loan_status,
               loan.modalidad_pago,
+              loan.tasa_interes_aplicada::text AS tasa_interes_aplicada,
               loan.term_months,
               loan.principal_outstanding::text AS principal_outstanding,
               member.id AS member_id,
@@ -4593,6 +4631,7 @@ class CreditService {
             name: fullName(row),
           },
           modalidadPago: row.modalidad_pago,
+          tasaInteresAplicada: creditRate(row.tasa_interes_aplicada),
           termMonths: Number(row.term_months),
           loanPrincipalOutstanding: money(row.principal_outstanding),
           installmentNo: Number(row.installment_no),
@@ -4634,6 +4673,9 @@ class CreditService {
       loanId: loan.id,
       loanNumber: loan.loan_number,
       scheduleVersion: Number(loan.schedule_version),
+      tasaInteresAplicada: creditRate(loan.tasa_interes_aplicada),
+      modalidadPago: loan.modalidad_pago,
+      termMonths: Number(loan.term_months),
       data: await this.installmentsForLoan(loanId),
     }
   }
@@ -5914,6 +5956,7 @@ class CreditService {
         moneyToCents(row.principal_outstanding) + moneyToCents(row.interest_outstanding),
       ),
       interestRatePercent: row.interest_rate_percent,
+      tasaInteresAplicada: creditRate(row.tasa_interes_aplicada),
       ratePeriod: row.rate_period,
       rateConvention: row.rate_convention,
       amortizationMethod: row.amortization_method,
@@ -6209,7 +6252,7 @@ class CreditService {
           periodEnd: dueOn,
           dueOn,
           openingPrincipal: money(installment.opening_principal),
-          rateAppliedPercent: loan.interestRatePercent,
+          rateAppliedPercent: creditRate(loan.tasaInteresAplicada ?? loan.interestRatePercent),
           accruedAmount: centsToMoney(interestCents),
           paidAmount: '0.00',
           status,

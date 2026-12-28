@@ -392,6 +392,7 @@ class OrganizationService {
           montoAportacionMensual: plan.amount,
           permiteExcepcionMonto: true,
           mesCierreAnual: 12,
+          tasaInteresCreditoMensual: '2.0000',
         }),
       )
     }

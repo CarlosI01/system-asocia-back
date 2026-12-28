@@ -86,6 +86,15 @@ export class SystemConfiguration {
   periodoVigenciaTasasAnio!: number
 
   @Column({
+    name: 'tasa_interes_credito_mensual',
+    type: 'numeric',
+    precision: 12,
+    scale: 6,
+    default: 2,
+  })
+  tasaInteresCreditoMensual!: string
+
+  @Column({
     name: 'aportacion_inicial_monto',
     type: 'numeric',
     precision: 12,

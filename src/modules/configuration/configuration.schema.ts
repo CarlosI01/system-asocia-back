@@ -26,6 +26,25 @@ export const nonNegativeAmountSchema = rawMoneySchema
     'El monto excede el límite permitido.',
   )
 
+export const creditInterestRateSchema = z
+  .union([
+    z.number().finite(),
+    z
+      .string()
+      .trim()
+      .regex(
+        /^\d{1,3}(\.\d{1,4})?$/,
+        'Usa un porcentaje positivo con hasta 4 decimales.',
+      ),
+  ])
+  .transform((value) =>
+    (typeof value === 'number' ? value : Number(value)).toFixed(4),
+  )
+  .refine(
+    (value) => Number(value) >= 0 && Number(value) <= 100,
+    'La tasa mensual debe estar entre 0% y 100%.',
+  )
+
 export const updateConfigurationSchema = z
   .object({
     montoAportacionMensual: contributionAmountSchema.optional(),
@@ -49,6 +68,7 @@ export const updateConfigurationSchema = z
       .min(2000)
       .max(2100)
       .optional(),
+    tasaInteresCreditoMensual: creditInterestRateSchema.optional(),
     planillaLuzObligatoria: z.boolean().optional(),
     textoAutorizacionCaja: z
       .string()
@@ -78,6 +98,7 @@ export const updateConfigurationSchema = z
       value.plazoMinimoRetiroAhorroDias !== undefined ||
       value.montoMultaInasistenciaReunion !== undefined ||
       value.periodoVigenciaTasasAnio !== undefined ||
+      value.tasaInteresCreditoMensual !== undefined ||
       value.planillaLuzObligatoria !== undefined ||
       value.textoAutorizacionCaja !== undefined ||
       value.textoTerminosCondiciones !== undefined,
