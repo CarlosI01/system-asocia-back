@@ -19,6 +19,7 @@ import {
   InsuranceClaimStatus,
 } from '../../entities/enums'
 import { AppError } from '../../utils/AppError'
+import { adminExpenseService } from '../admin-expenses/admin-expenses.service'
 
 const PERIOD_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/
 
@@ -95,6 +96,7 @@ class DashboardService {
       activePrograms,
       auditEvents,
       activities,
+      adminExpensesSummary,
     ] = await Promise.all([
       this.memberStatusCounts(associationId),
       this.newMembersInPeriod(associationId, period),
@@ -119,6 +121,7 @@ class DashboardService {
         order: { createdAt: 'DESC' },
         take: 5,
       }),
+      adminExpenseService.summary(associationId),
     ])
 
     const memberByStatus = new Map(
@@ -318,6 +321,11 @@ class DashboardService {
       funds,
       credit,
       insurance,
+      adminExpenses: {
+        collected: adminExpensesSummary.totalCollected,
+        spent: adminExpensesSummary.totalSpent,
+        available: adminExpensesSummary.availableBalance,
+      },
       alerts,
       recentActivity,
     }

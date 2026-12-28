@@ -35,6 +35,7 @@ export const updateConfigurationSchema = z
     mesCierreAnual: z.coerce.number().int().min(1).max(12).optional(),
     montoMinimoFondoVoluntario: nonNegativeAmountSchema.optional(),
     montoGastoAdministrativo: nonNegativeAmountSchema.optional(),
+    montoGastoAdministrativoAhorroMensual: nonNegativeAmountSchema.optional(),
     plazoMinimoRetiroAhorroDias: z.coerce
       .number()
       .int()
@@ -73,6 +74,7 @@ export const updateConfigurationSchema = z
       value.mesCierreAnual !== undefined ||
       value.montoMinimoFondoVoluntario !== undefined ||
       value.montoGastoAdministrativo !== undefined ||
+      value.montoGastoAdministrativoAhorroMensual !== undefined ||
       value.plazoMinimoRetiroAhorroDias !== undefined ||
       value.montoMultaInasistenciaReunion !== undefined ||
       value.periodoVigenciaTasasAnio !== undefined ||

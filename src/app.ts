@@ -15,6 +15,7 @@ import healthRoutes from './modules/health/health.routes'
 import { membersRouter } from './modules/members/members.routes'
 import organizationRoutes from './modules/organization/organization.routes'
 import { configurationRouter } from './modules/configuration/configuration.routes'
+import { adminExpensesRouter } from './modules/admin-expenses/admin-expenses.routes'
 import {
   memberRolesRouter,
   permissionsRouter,
@@ -129,6 +130,7 @@ export function createApp() {
   app.use(`${env.API_PREFIX}/admin`, adminRoutes)
   app.use(`${env.API_PREFIX}/organizations`, organizationRoutes)
   app.use(`${env.API_PREFIX}/configuration`, configurationRouter)
+  app.use(`${env.API_PREFIX}/admin-expenses`, adminExpensesRouter)
   app.use(`${env.API_PREFIX}/roles`, rolesRouter)
   app.use(`${env.API_PREFIX}/permissions`, permissionsRouter)
   // El router de roles conserva `/members/:memberId/roles`; el router del

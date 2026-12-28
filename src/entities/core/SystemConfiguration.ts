@@ -55,6 +55,15 @@ export class SystemConfiguration {
   montoGastoAdministrativo!: string
 
   @Column({
+    name: 'monto_gasto_administrativo_ahorro_mensual',
+    type: 'numeric',
+    precision: 18,
+    scale: 2,
+    default: 1,
+  })
+  montoGastoAdministrativoAhorroMensual!: string
+
+  @Column({
     name: 'plazo_minimo_retiro_ahorro_dias',
     type: 'int',
     default: 365,

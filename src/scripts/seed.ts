@@ -506,6 +506,8 @@ type SeedStatusScenario = {
 
 const INITIAL_CONTRIBUTION_MONTHLY_AMOUNT = '20.00'
 const MONTHLY_SAVINGS_AMOUNT = '25.00'
+const MONTHLY_ADMIN_FEE_AMOUNT = '1.00'
+const NET_MONTHLY_SAVINGS_AMOUNT = '24.00'
 
 const MEMBER_STATUS_SCENARIOS: Record<string, SeedStatusScenario> = {
   veronica: {
@@ -793,6 +795,7 @@ async function bootstrapCatalog(): Promise<{ associationId: string; associationC
     const configuration = await configurationService.getOrCreate(manager, association.id)
     configuration.montoAportacionMensual = MONTHLY_SAVINGS_AMOUNT
     configuration.montoAportacionInicial = INITIAL_CONTRIBUTION_MONTHLY_AMOUNT
+    configuration.montoGastoAdministrativoAhorroMensual = MONTHLY_ADMIN_FEE_AMOUNT
     configuration.permiteExcepcionMonto = false
     configuration.mesCierreAnual = 12
     configuration.montoMinimoFondoVoluntario = '50.00'
@@ -2114,7 +2117,7 @@ async function main(): Promise<void> {
             FROM savings.savings_entries
            WHERE signed_amount < 0
               OR movement_type NOT IN ('contribution')
-              OR signed_amount <> 25.00) AS non_monthly_entries,
+              OR signed_amount <> ${NET_MONTHLY_SAVINGS_AMOUNT}) AS non_monthly_entries,
          (SELECT COUNT(*)::int
             FROM savings.savings_entries
            WHERE signed_amount < 0) AS negative_entries,
@@ -2150,7 +2153,7 @@ async function main(): Promise<void> {
     const rules = compliance[0]!
     if (rules.negative_entries !== 0 || rules.non_monthly_entries !== 0) {
       throw new Error(
-        `Movimientos de ahorro inválidos: negativos=${rules.negative_entries}; fuera de Ahorro Mensual de USD 25.00=${rules.non_monthly_entries}.`,
+        `Movimientos de ahorro inválidos: negativos=${rules.negative_entries}; fuera del ahorro neto configurado (${NET_MONTHLY_SAVINGS_AMOUNT})=${rules.non_monthly_entries}.`,
       )
     }
     if (rules.active_with_initial !== rules.active_members) {

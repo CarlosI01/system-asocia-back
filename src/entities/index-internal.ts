@@ -48,6 +48,7 @@ import { PaymentExtensionRequest } from './credit/PaymentExtensionRequest'
 import { FileAccessGrant } from './documents/FileAccessGrant'
 import { File } from './documents/File'
 import { CashAccount } from './finance/CashAccount'
+import { AdminExpenseMovement } from './finance/AdminExpenseMovement'
 import { Disbursement } from './finance/Disbursement'
 import { ExpenseRequest } from './finance/ExpenseRequest'
 import { Fund } from './finance/Fund'
@@ -144,6 +145,7 @@ export const entities = [
   FileAccessGrant,
   File,
   CashAccount,
+  AdminExpenseMovement,
   Disbursement,
   ExpenseRequest,
   Fund,

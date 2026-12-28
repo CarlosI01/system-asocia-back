@@ -858,6 +858,25 @@ class TreasuryService {
         )
       }
 
+      const appliesMonthlyAdminFee =
+        fund.code === 'savings' &&
+        isInflow &&
+        isMemberMovement &&
+        Boolean(member) &&
+        Boolean(accounts.memberSavings)
+      let adminFeeCents = 0
+      if (appliesMonthlyAdminFee) {
+        const configuration = await configurationService.getOrCreate(manager, associationId)
+        adminFeeCents = Math.min(
+          amountCents,
+          Math.max(
+            moneyToCents(configuration.montoGastoAdministrativoAhorroMensual ?? '1.00'),
+            0,
+          ),
+        )
+      }
+      const memberNetCents = amountCents - adminFeeCents
+
       const entryNumber = await nextEntryNumber(manager, fund.id, fund.code)
       const sourceType = this.sourceType(input.type, isMemberMovement)
       const description = input.memberId
@@ -873,21 +892,40 @@ class TreasuryService {
               creditCents: 0,
               note: input.note ?? input.description,
             },
-            isMemberMovement && accounts.memberSavings
-              ? {
-                  accountId: accounts.memberSavings.id,
-                  memberId: input.memberId ?? null,
-                  debitCents: 0,
-                  creditCents: amountCents,
-                  note: input.note ?? input.description,
-                }
-              : {
-                  accountId: accounts.income.id,
-                  memberId: null,
-                  debitCents: 0,
-                  creditCents: amountCents,
-                  note: input.note ?? input.description,
-                },
+            ...(isMemberMovement && accounts.memberSavings
+              ? [
+                  ...(memberNetCents > 0
+                    ? [
+                        {
+                          accountId: accounts.memberSavings.id,
+                          memberId: input.memberId ?? null,
+                          debitCents: 0,
+                          creditCents: memberNetCents,
+                          note: input.note ?? input.description,
+                        },
+                      ]
+                    : []),
+                  ...(adminFeeCents > 0
+                    ? [
+                        {
+                          accountId: accounts.income.id,
+                          memberId: input.memberId ?? null,
+                          debitCents: 0,
+                          creditCents: adminFeeCents,
+                          note: `Gasto Administrativo Ahorro Mensual · ${member?.memberCode ?? input.memberId}`,
+                        },
+                      ]
+                    : []),
+                ]
+              : [
+                  {
+                    accountId: accounts.income.id,
+                    memberId: null,
+                    debitCents: 0,
+                    creditCents: amountCents,
+                    note: input.note ?? input.description,
+                  },
+                ]),
           ]
         : [
             isMemberMovement && accounts.memberSavings
@@ -941,9 +979,10 @@ class TreasuryService {
             grossAmount: centsToMoney(amountCents),
             paymentMethod: input.method,
             medioPago: medioPagoFor(input.method),
-            capitalAmount: centsToMoney(amountCents),
+            capitalAmount: centsToMoney(isInflow ? memberNetCents : amountCents),
             interestAmount: '0.00',
             penaltyAmount: '0.00',
+            adminFeeAmount: centsToMoney(adminFeeCents),
             externalReference: input.externalReference ?? null,
             receivedOn: bookedOn,
             status: FinancePaymentStatus.CONFIRMED,
@@ -981,7 +1020,7 @@ class TreasuryService {
             paymentAllocationId: null,
             journalLineId: linkedLine?.id ?? null,
             movementType: isInflow ? 'deposit' : 'withdrawal',
-            signedAmount: centsToMoney(isInflow ? amountCents : -amountCents),
+            signedAmount: centsToMoney(isInflow ? memberNetCents : -amountCents),
             valueDate: bookedOn,
             recognizedAt: new Date(),
             note: input.note ?? input.description,
@@ -1003,7 +1042,7 @@ class TreasuryService {
 
       const cashAfter = cashBefore + (isInflow ? amountCents : -amountCents)
       const memberBalanceAfter = member
-        ? memberBalanceBefore + (isInflow ? amountCents : -amountCents)
+        ? memberBalanceBefore + (isInflow ? memberNetCents : -amountCents)
         : null
 
       await completeIdempotency(manager, reservation.record, entry.id, 201)
@@ -1016,6 +1055,8 @@ class TreasuryService {
           fundCode: fund.code,
           type: input.type,
           amount: centsToMoney(amountCents),
+          adminFee: centsToMoney(adminFeeCents),
+          memberNetAmount: centsToMoney(memberNetCents),
           description,
           cashBefore: centsToMoney(cashBefore),
           cashAfter: centsToMoney(cashAfter),
@@ -1043,6 +1084,8 @@ class TreasuryService {
           fundCode: result.audit.fundCode,
           type: result.audit.type,
           amount: result.audit.amount,
+          adminFee: result.audit.adminFee,
+          memberNetAmount: result.audit.memberNetAmount,
           description: result.audit.description,
           cashBefore: result.audit.cashBefore,
           cashAfter: result.audit.cashAfter,

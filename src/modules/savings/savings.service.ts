@@ -18,6 +18,7 @@ import { AppError } from '../../utils/AppError'
 import { hmacHex } from '../../utils/crypto'
 import { auditService } from '../audit/audit.service'
 import type { AuditContext } from '../audit/audit.context'
+import { adminExpenseService } from '../admin-expenses/admin-expenses.service'
 import { configurationService } from '../configuration/configuration.service'
 import { notificationsService } from '../notifications/notifications.dispatch'
 import {
@@ -141,6 +142,8 @@ type StatementRow = {
   receipt_id: string | null
   receipt_number: string | null
   receipt_status: string | null
+  receipt_gross_amount: string | null
+  receipt_admin_fee_amount: string | null
   running_balance: string
 }
 
@@ -288,6 +291,11 @@ export type MemberSavingsResult = {
     overdueCount: number
     paidCount: number
   }
+  adminFees: {
+    collected: string
+    spent: string
+    available: string
+  }
 }
 
 export type StatementItem = {
@@ -312,6 +320,8 @@ export type StatementItem = {
     id: string
     receiptNumber: string
     status: string
+    grossAmount: string | null
+    adminFee: string | null
   } | null
 }
 
@@ -784,7 +794,7 @@ class SavingsService {
       throw new AppError(404, 'MEMBER_NOT_FOUND', 'El socio no existe en esta organización.')
     }
 
-    const [planRows, accountRows, fundBalances, totalsRows, dueRows] = await Promise.all([
+    const [planRows, accountRows, fundBalances, totalsRows, dueRows, adminFeesSummary] = await Promise.all([
       AppDataSource.query<PlanRow[]>(
         `SELECT id, code, amount::text AS amount, due_day, grace_days,
                 effective_from, effective_to, refundable, status
@@ -831,6 +841,7 @@ class SavingsService {
           WHERE due.member_id = $1`,
         [memberId],
       ),
+      adminExpenseService.summary(associationId),
     ])
 
     const plan = planRows[0]
@@ -906,6 +917,11 @@ class SavingsService {
         pendingCount: Number(dues.pending_count ?? 0),
         overdueCount: Number(dues.overdue_count ?? 0),
         paidCount: Number(dues.paid_count ?? 0),
+      },
+      adminFees: {
+        collected: adminFeesSummary.totalCollected,
+        spent: adminFeesSummary.totalSpent,
+        available: adminFeesSummary.availableBalance,
       },
     }
   }
@@ -1038,7 +1054,9 @@ class SavingsService {
                 journal.status AS entry_status,
                 receipt.id AS receipt_id,
                 receipt.receipt_number,
-                receipt.status AS receipt_status
+                receipt.status AS receipt_status,
+                receipt.gross_amount::text AS receipt_gross_amount,
+                receipt.admin_fee_amount::text AS receipt_admin_fee_amount
            FROM savings.savings_entries entry
            INNER JOIN savings.member_savings_accounts account
              ON account.id = entry.savings_account_id
@@ -1101,6 +1119,12 @@ class SavingsService {
               id: row.receipt_id,
               receiptNumber: row.receipt_number ?? '',
               status: row.receipt_status ?? '',
+              grossAmount: row.receipt_gross_amount
+                ? money(row.receipt_gross_amount)
+                : null,
+              adminFee: row.receipt_admin_fee_amount
+                ? money(row.receipt_admin_fee_amount)
+                : null,
             }
           : null,
       })),
@@ -1443,6 +1467,15 @@ class SavingsService {
         )
       }
 
+      const adminFeeCents = Math.min(
+        amountCents,
+        Math.max(
+          moneyToCents(configuration.montoGastoAdministrativoAhorroMensual ?? '1.00'),
+          0,
+        ),
+      )
+      const netCents = amountCents - adminFeeCents
+
       const entryNumber = await nextEntryNumber(manager, fund.id, fund.code)
       const receiptNumber = await nextReceiptNumber(manager, associationId)
 
@@ -1462,13 +1495,28 @@ class SavingsService {
             creditCents: 0,
             note: `Aportación ${input.period}`,
           },
-          {
-            accountId: accounts.memberCertificate.id,
-            memberId: member.id,
-            debitCents: 0,
-            creditCents: amountCents,
-            note: `Aportación ${input.period}`,
-          },
+          ...(netCents > 0
+            ? [
+                {
+                  accountId: accounts.memberCertificate.id,
+                  memberId: member.id,
+                  debitCents: 0,
+                  creditCents: netCents,
+                  note: `Ahorro neto · Aportación ${input.period}`,
+                },
+              ]
+            : []),
+          ...(adminFeeCents > 0
+            ? [
+                {
+                  accountId: accounts.income.id,
+                  memberId: member.id,
+                  debitCents: 0,
+                  creditCents: adminFeeCents,
+                  note: `Gasto Administrativo Ahorro Mensual · ${member.memberCode}`,
+                },
+              ]
+            : []),
         ],
       })
 
@@ -1483,9 +1531,10 @@ class SavingsService {
           grossAmount: centsToMoney(amountCents),
           paymentMethod: input.method,
           medioPago: medioPagoFor(input.method),
-          capitalAmount: centsToMoney(amountCents),
+          capitalAmount: centsToMoney(netCents),
           interestAmount: '0.00',
           penaltyAmount: '0.00',
+          adminFeeAmount: centsToMoney(adminFeeCents),
           externalReference: input.externalReference ?? null,
           receivedOn: bookedOn,
           status: confirmed
@@ -1520,7 +1569,11 @@ class SavingsService {
         }),
       )
 
-      const creditLine = lines.find((line) => moneyToCents(line.credit) > 0)
+      const creditLine = lines.find(
+        (line) =>
+          line.accountId === accounts.memberCertificate?.id &&
+          moneyToCents(line.credit) > 0,
+      )
 
       await manager.save(
         manager.create(SavingsEntry, {
@@ -1528,7 +1581,7 @@ class SavingsService {
           paymentAllocationId: allocation.id,
           journalLineId: creditLine?.id ?? null,
           movementType: 'contribution',
-          signedAmount: centsToMoney(amountCents),
+          signedAmount: centsToMoney(netCents),
           valueDate: bookedOn,
           recognizedAt: new Date(),
           note: input.note ?? `Aportación ${input.period}`,
@@ -1550,6 +1603,8 @@ class SavingsService {
           receiptNumber,
           entryNumber,
           amount: centsToMoney(amountCents),
+          adminFee: centsToMoney(adminFeeCents),
+          netAmount: centsToMoney(netCents),
           period: input.period,
           memberId: member.id,
           memberCode: member.memberCode,
@@ -1578,6 +1633,8 @@ class SavingsService {
           memberCode: result.audit.memberCode,
           period: result.audit.period,
           amount: result.audit.amount,
+          adminFee: result.audit.adminFee,
+          netAmount: result.audit.netAmount,
           dueId: result.audit.dueId,
           dueStatus: result.audit.dueStatus,
           confirmed: result.audit.confirmed,
@@ -2633,6 +2690,11 @@ class SavingsService {
       }
 
       const amountCents = moneyToCents(receipt.grossAmount)
+      const adminFeeCents = Math.min(
+        amountCents,
+        Math.max(moneyToCents(receipt.adminFeeAmount ?? '0.00'), 0),
+      )
+      const netCents = amountCents - adminFeeCents
       const certificateBalance = await memberBalanceForType(
         manager,
         receipt.memberId,
@@ -2641,7 +2703,7 @@ class SavingsService {
       const memberBalanceCents = moneyToCents(certificateBalance.balance)
       const fundCashCents = moneyToCents(await cashBalance(manager, accounts.cash.id))
 
-      if (memberBalanceCents < amountCents) {
+      if (memberBalanceCents < netCents) {
         throw new AppError(
           422,
           'INSUFFICIENT_MEMBER_BALANCE',
@@ -2649,7 +2711,7 @@ class SavingsService {
           [
             {
               field: 'amount',
-              message: `Saldo del socio: ${centsToMoney(memberBalanceCents)}; reverso: ${centsToMoney(amountCents)}.`,
+              message: `Saldo del socio: ${centsToMoney(memberBalanceCents)}; reverso: ${centsToMoney(netCents)}.`,
             },
           ],
         )
@@ -2685,13 +2747,28 @@ class SavingsService {
         createdBy: context.actorUserId ?? receipt.memberId,
         postedBy: context.actorUserId ?? receipt.memberId,
         lines: [
-          {
-            accountId: accounts.memberCertificate.id,
-            memberId: receipt.memberId,
-            debitCents: amountCents,
-            creditCents: 0,
-            note: input.reason,
-          },
+          ...(netCents > 0
+            ? [
+                {
+                  accountId: accounts.memberCertificate.id,
+                  memberId: receipt.memberId,
+                  debitCents: netCents,
+                  creditCents: 0,
+                  note: input.reason,
+                },
+              ]
+            : []),
+          ...(adminFeeCents > 0
+            ? [
+                {
+                  accountId: accounts.income.id,
+                  memberId: receipt.memberId,
+                  debitCents: adminFeeCents,
+                  creditCents: 0,
+                  note: 'Reverso gasto administrativo ahorro mensual',
+                },
+              ]
+            : []),
           {
             accountId: accounts.cash.id,
             memberId: receipt.memberId,
@@ -2702,7 +2779,11 @@ class SavingsService {
         ],
       })
 
-      const debitLine = lines.find((line) => moneyToCents(line.debit) > 0)
+      const debitLine = lines.find(
+        (line) =>
+          line.accountId === accounts.memberCertificate?.id &&
+          moneyToCents(line.debit) > 0,
+      )
 
       const savingsRows = await manager.query<Array<{ id: string; savings_account_id: string }>>(
         `SELECT entry.id, entry.savings_account_id
@@ -2726,7 +2807,7 @@ class SavingsService {
           paymentAllocationId: null,
           journalLineId: debitLine?.id ?? null,
           movementType: 'contribution_reversal',
-          signedAmount: centsToMoney(-amountCents),
+          signedAmount: centsToMoney(-netCents),
           valueDate: bookedOn,
           recognizedAt: new Date(),
           note: input.reason,

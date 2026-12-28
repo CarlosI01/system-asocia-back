@@ -34,6 +34,7 @@ export type ConfigurationDto = {
   mesCierreAnual: number
   montoMinimoFondoVoluntario: string
   montoGastoAdministrativo: string
+  montoGastoAdministrativoAhorroMensual: string
   plazoMinimoRetiroAhorroDias: number
   montoMultaInasistenciaReunion: string
   periodoVigenciaTasasAnio: number
@@ -62,6 +63,9 @@ function toDto(row: SystemConfiguration): ConfigurationDto {
     ).toFixed(2),
     montoGastoAdministrativo: Number(
       row.montoGastoAdministrativo ?? DEFAULT_ADMIN_EXPENSE,
+    ).toFixed(2),
+    montoGastoAdministrativoAhorroMensual: Number(
+      row.montoGastoAdministrativoAhorroMensual ?? DEFAULT_ADMIN_EXPENSE,
     ).toFixed(2),
     plazoMinimoRetiroAhorroDias: Number(
       row.plazoMinimoRetiroAhorroDias ?? DEFAULT_ANNUAL_SAVINGS_LOCK_DAYS,
@@ -119,6 +123,7 @@ class ConfigurationService {
       mesCierreAnual: DEFAULT_CLOSING_MONTH,
       montoMinimoFondoVoluntario: DEFAULT_VOLUNTARY_MINIMUM,
       montoGastoAdministrativo: DEFAULT_ADMIN_EXPENSE,
+      montoGastoAdministrativoAhorroMensual: DEFAULT_ADMIN_EXPENSE,
       plazoMinimoRetiroAhorroDias: DEFAULT_ANNUAL_SAVINGS_LOCK_DAYS,
       montoMultaInasistenciaReunion: DEFAULT_ATTENDANCE_FINE,
       periodoVigenciaTasasAnio: new Date().getUTCFullYear(),
@@ -181,6 +186,10 @@ class ConfigurationService {
       }
       if (input.montoGastoAdministrativo !== undefined) {
         current.montoGastoAdministrativo = input.montoGastoAdministrativo
+      }
+      if (input.montoGastoAdministrativoAhorroMensual !== undefined) {
+        current.montoGastoAdministrativoAhorroMensual =
+          input.montoGastoAdministrativoAhorroMensual
       }
       if (input.plazoMinimoRetiroAhorroDias !== undefined) {
         current.plazoMinimoRetiroAhorroDias = input.plazoMinimoRetiroAhorroDias

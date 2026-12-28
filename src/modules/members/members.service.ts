@@ -393,7 +393,11 @@ export type MemberSavingsHistoryItem = {
   id: string
   date: string
   type: string
+  /** Monto acreditado neto (ahorro neto). */
   amount: string
+  netAmount: string
+  grossAmount: string | null
+  adminFee: string
   description: string | null
   reference: string | null
 }
@@ -998,6 +1002,8 @@ class MembersService {
           value_date: string | Date
           description: string | null
           reference: string | null
+          gross_amount: string | null
+          admin_fee_amount: string | null
         }>
       >(
         `SELECT entry.id,
@@ -1005,7 +1011,9 @@ class MembersService {
                 entry.signed_amount::text AS signed_amount,
                 entry.value_date,
                 COALESCE(entry.note, journal.description) AS description,
-                COALESCE(receipt.receipt_number, journal.entry_number) AS reference
+                COALESCE(receipt.receipt_number, journal.entry_number) AS reference,
+                receipt.gross_amount::text AS gross_amount,
+                receipt.admin_fee_amount::text AS admin_fee_amount
            FROM savings.savings_entries entry
            INNER JOIN savings.member_savings_accounts account
              ON account.id = entry.savings_account_id
@@ -1029,6 +1037,9 @@ class MembersService {
       date: dateOnly(row.value_date),
       type: row.movement_type,
       amount: toMoney(row.signed_amount),
+      netAmount: toMoney(row.signed_amount),
+      grossAmount: row.gross_amount ? toMoney(row.gross_amount) : null,
+      adminFee: toMoney(row.admin_fee_amount ?? '0.00'),
       description: row.description,
       reference: row.reference,
     }))
@@ -1039,6 +1050,9 @@ class MembersService {
         date: dateOnly(initialRow.payment_date),
         type: 'initial_contribution',
         amount: toMoney(initialRow.total_amount),
+        netAmount: toMoney(initialRow.total_amount),
+        grossAmount: toMoney(initialRow.total_amount),
+        adminFee: '0.00',
         description: 'Aporte inicial',
         reference: initialRow.receipt_number,
       })
