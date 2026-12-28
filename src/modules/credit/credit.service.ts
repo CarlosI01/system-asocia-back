@@ -92,6 +92,7 @@ import {
   type RegisterApplicationDocumentInput,
   type RequestDocumentsInput,
   type ReviewExtensionRequestInput,
+  type SubmitOfficialCreditRequestInput,
   type UpdateApplicationInput,
   type UpdatePolicyInput,
 } from './credit.schema'
@@ -379,6 +380,29 @@ const OPERATING_LOAN_STATUSES = new Set<CreditLoanStatus>([
   CreditLoanStatus.ACTIVE,
   CreditLoanStatus.OVERDUE,
 ])
+
+/** Regla oficial del dictamen de viabilidad para la Solicitud de Crédito. */
+const OFFICIAL_MIN_MEMBERSHIP_MONTHS = 3
+
+type MemberViability = {
+  viable: boolean
+  reasons: string[]
+  memberStatus: CoreMemberStatus
+  joinedOn: string
+  monthsAsMember: number
+  minMembershipMonths: number
+  savingsTotal: string
+  hasSavings: boolean
+  paidDues: string
+  expectedDues: string
+  paidDuesCount: number
+  pendingDues: number
+  overdueDues: number
+  activeLoans: number
+  activeOrApprovedLoans: number
+  overdueLoans: number
+  overdueInstallments: number
+}
 
 const CREDIT_DOCUMENT_STORAGE_ROOT =
   process.env.CREDIT_DOCUMENTS_DIR?.trim() ||
@@ -1557,6 +1581,7 @@ class CreditService {
             loan_number: string
             status: string
             modalidad_pago: string
+            tasa_interes_aplicada: string
             disbursed_on: Date | string | null
             maturity_on: Date | string | null
             amortization_method: string
@@ -1566,6 +1591,7 @@ class CreditService {
           }>
         >(
           `SELECT loan.id, loan.loan_number, loan.status, loan.modalidad_pago,
+                  loan.tasa_interes_aplicada::text AS tasa_interes_aplicada,
                   loan.disbursed_on, loan.maturity_on, loan.amortization_method,
                   loan.principal_original::text AS principal_original,
                   loan.principal_outstanding::text AS principal_outstanding,
@@ -1576,6 +1602,15 @@ class CreditService {
           [applicationId],
         ),
       ])
+
+    const [viabilityMember, tasaInteresVigente] = await Promise.all([
+      this.loadMember(AppDataSource.manager, associationId, row.member_id),
+      this.getConfiguredInterestRate(AppDataSource.manager, associationId),
+    ])
+    const viability = await this.computeMemberViability(
+      AppDataSource.manager,
+      viabilityMember,
+    )
 
     const mappedDocuments = documents.map((item) => ({
       id: item.id,
@@ -1651,6 +1686,7 @@ class CreditService {
             loanNumber: loans[0].loan_number,
             status: loans[0].status,
             modalidadPago: loans[0].modalidad_pago,
+            tasaInteresAplicada: creditRate(loans[0].tasa_interes_aplicada),
             disbursedOn: loans[0].disbursed_on ? dateOnly(loans[0].disbursed_on) : null,
             maturityOn: loans[0].maturity_on ? dateOnly(loans[0].maturity_on) : null,
             amortizationMethod: loans[0].amortization_method,
@@ -1674,6 +1710,8 @@ class CreditService {
       documents: mappedDocuments,
       checklist,
       checklistComplete: checklist.every((item) => item.complete),
+      viability,
+      tasaInteresVigente,
     }
   }
 
@@ -1934,6 +1972,437 @@ class CreditService {
   }
 
   /**
+   * Guarda una Solicitud de Crédito del formulario oficial (6 secciones / PDF A4)
+   * directamente en la bandeja de la Mesa de Crédito (`recibida_comite`).
+   * Incluye la evaluación de viabilidad con regla de 3 meses de antigüedad y la
+   * tasa vigente configurada en Configuraciones.
+   */
+  async submitOfficialCreditRequest(
+    associationId: string,
+    input: SubmitOfficialCreditRequestInput,
+    context: AuditContext,
+  ) {
+    const result = await AppDataSource.transaction(async (manager) => {
+      await lockAssociation(manager, associationId)
+
+      const member = await this.loadMember(manager, associationId, input.memberId)
+      if (!ALLOWED_MEMBER_STATUSES.has(member.status)) {
+        throw new AppError(
+          409,
+          'MEMBER_NOT_ELIGIBLE_FOR_CREDIT',
+          `El socio no está activo para enviar una solicitud de crédito (estado: ${member.status}).`,
+        )
+      }
+
+      const policy = await this.resolveOfficialRequestPolicy(manager, associationId, input)
+      this.validateApplicationAgainstPolicy(policy, input.amount, input.termMonths)
+
+      const viability = await this.computeMemberViability(manager, member)
+      const tasaInteresVigente = await this.getConfiguredInterestRate(manager, associationId)
+      const applicationCode = await this.nextApplicationCode(manager)
+      const now = new Date()
+
+      const application = await manager.save(
+        manager.create(LoanApplication, {
+          applicationCode,
+          memberId: member.id,
+          policyVersionId: policy.id,
+          amountRequested: money(input.amount),
+          termMonths: input.termMonths,
+          purpose: input.purpose.trim(),
+          incomeMonthly: null,
+          expensesMonthly: null,
+          debtsMonthly: null,
+          status: CreditApplicationStatus.RECIBIDA_COMITE,
+          modalidadPago: input.modalidadPago,
+          recommendedAmount: null,
+          eligibleMaximumSnapshot: null,
+          publicObservations: input.observations?.trim() || null,
+          privateObservations: null,
+          submittedAt: now,
+        }),
+      )
+
+      await manager.save(
+        manager.create(EligibilityEvaluation, {
+          memberId: member.id,
+          applicationId: application.id,
+          policyVersionId: policy.id,
+          evaluatedBy: context.actorUserId,
+          evaluatedAt: now,
+          cutoffOn: todayIso(),
+          eligible: viability.viable,
+          membershipMonths: viability.monthsAsMember,
+          paidContributionPeriods: viability.paidDuesCount,
+          pendingPeriods: viability.pendingDues,
+          countedMisses: viability.overdueDues,
+          activeLoans: viability.activeLoans,
+          creditHistory:
+            viability.overdueLoans > 0 || viability.overdueInstallments > 0
+              ? 'late'
+              : viability.activeLoans > 0
+                ? 'good'
+                : 'none',
+          monthlyNetCapacity: null,
+          maxBySavings: null,
+          maxByCapacity: null,
+          maxByHistory: null,
+          finalMaximum: null,
+          reasons: viability.reasons.map((message, index) => ({
+            code: `OFFICIAL_VIABILITY_${index + 1}`,
+            message,
+          })),
+          inputsSnapshot: {
+            source: 'official_credit_request_form',
+            minMembershipMonths: viability.minMembershipMonths,
+            monthsAsMember: viability.monthsAsMember,
+            memberStatus: viability.memberStatus,
+            joinedOn: viability.joinedOn,
+            savingsTotal: viability.savingsTotal,
+            paidDues: viability.paidDues,
+            expectedDues: viability.expectedDues,
+            pendingDues: viability.pendingDues,
+            overdueDues: viability.overdueDues,
+            activeLoans: viability.activeLoans,
+            activeOrApprovedLoans: viability.activeOrApprovedLoans,
+            overdueLoans: viability.overdueLoans,
+            overdueInstallments: viability.overdueInstallments,
+            tasaInteresVigente,
+            viable: viability.viable,
+          },
+        }),
+      )
+
+      const dictamenNote =
+        `Solicitud oficial recibida para Mesa de Crédito. ` +
+        `Dictamen: ${viability.viable ? 'Viable' : 'No viable'}. ` +
+        `Antigüedad: ${viability.monthsAsMember} meses (mínimo ${viability.minMembershipMonths}). ` +
+        `Tasa vigente: ${tasaInteresVigente}% mensual.`
+
+      await this.recordStatusEvent(manager, {
+        applicationId: application.id,
+        fromStatus: null,
+        toStatus: CreditApplicationStatus.RECIBIDA_COMITE,
+        action: 'official_request_submitted',
+        actorUserId: context.actorUserId!,
+        actorRole: actorRoleFromContext(context),
+        publicNote: dictamenNote,
+      })
+
+      return {
+        applicationId: application.id,
+        applicationCode,
+        status: CreditApplicationStatus.RECIBIDA_COMITE,
+        memberId: member.id,
+        productName: policy.product_name,
+        modalidadPago: input.modalidadPago,
+        amount: money(input.amount),
+        termMonths: input.termMonths,
+        tasaInteresVigente,
+        viability,
+      }
+    })
+
+    await auditService.record({
+      associationId,
+      actorUserId: context.actorUserId,
+      actorRoles: context.actorRoles,
+      eventType: 'credit.official_request_submitted',
+      entitySchema: 'credit',
+      entityTable: 'loan_applications',
+      entityId: result.applicationId,
+      after: {
+        applicationCode: result.applicationCode,
+        status: result.status,
+        memberId: result.memberId,
+        productName: result.productName,
+        modalidadPago: result.modalidadPago,
+        amount: result.amount,
+        termMonths: result.termMonths,
+        tasaInteresVigente: result.tasaInteresVigente,
+        viability: result.viability,
+        actorRole: actorRoleFromContext(context),
+      },
+      reason: 'Registro de Solicitud de Crédito oficial para Mesa de Crédito.',
+      requestId: context.requestId,
+      ipAddress: context.ipAddress,
+      userAgent: context.userAgent,
+    })
+
+    return result
+  }
+
+  private async getConfiguredInterestRate(
+    manager: EntityManager,
+    associationId: string,
+  ): Promise<string> {
+    const configuration = await configurationService.getOrCreate(manager, associationId)
+    const configuredInterestRate = Number(configuration.tasaInteresCreditoMensual)
+    if (
+      !Number.isFinite(configuredInterestRate) ||
+      configuredInterestRate < 0 ||
+      configuredInterestRate > 100
+    ) {
+      throw new AppError(
+        422,
+        'INVALID_CREDIT_INTEREST_RATE',
+        'La tasa de interés mensual configurada para créditos no es válida.',
+      )
+    }
+    return configuredInterestRate.toFixed(2)
+  }
+
+  private async computeMemberViability(
+    manager: EntityManager,
+    member: MemberRow,
+  ): Promise<MemberViability> {
+    const today = todayIso()
+    const monthsAsMember = fullMonthsBetween(dateOnly(member.joined_on), today)
+    const savingsRaw = await memberSavingsBalance(manager, member.id)
+    const savingsCents = moneyToCents(savingsRaw)
+    const savingsTotal = money(savingsRaw)
+
+    const dueRows = await manager.query<
+      Array<{
+        expected: string
+        paid: string
+        pending_amount: string
+        paid_dues: number
+        pending_dues: number
+        overdue_dues: number
+      }>
+    >(
+      `SELECT COALESCE(SUM(due.expected_amount), 0)::text AS expected,
+              COALESCE(SUM(due.paid_amount), 0)::text AS paid,
+              COALESCE(SUM(GREATEST(due.expected_amount - due.paid_amount, 0)), 0)::text AS pending_amount,
+              COUNT(*) FILTER (WHERE (
+                CASE
+                  WHEN due.status IN ('waived', 'cancelled') THEN due.status::text
+                  WHEN due.paid_amount > 0 AND due.paid_amount >= due.expected_amount THEN 'paid'
+                  WHEN CURRENT_DATE <= due.due_on THEN 'pending'
+                  ELSE 'overdue'
+                END
+              ) = 'paid')::int AS paid_dues,
+              COUNT(*) FILTER (WHERE (
+                CASE
+                  WHEN due.status IN ('waived', 'cancelled') THEN due.status::text
+                  WHEN due.paid_amount > 0 AND due.paid_amount >= due.expected_amount THEN 'paid'
+                  WHEN CURRENT_DATE <= due.due_on THEN 'pending'
+                  ELSE 'overdue'
+                END
+              ) IN ('pending', 'partial'))::int AS pending_dues,
+              COUNT(*) FILTER (WHERE (
+                CASE
+                  WHEN due.status IN ('waived', 'cancelled') THEN due.status::text
+                  WHEN due.paid_amount > 0 AND due.paid_amount >= due.expected_amount THEN 'paid'
+                  WHEN CURRENT_DATE <= due.due_on THEN 'pending'
+                  ELSE 'overdue'
+                END
+              ) = 'overdue')::int AS overdue_dues
+         FROM savings.contribution_dues due
+        WHERE due.member_id = $1`,
+      [member.id],
+    )
+    const dues = dueRows[0] ?? {
+      expected: '0',
+      paid: '0',
+      pending_amount: '0',
+      paid_dues: 0,
+      pending_dues: 0,
+      overdue_dues: 0,
+    }
+
+    const loanRows = await manager.query<
+      Array<{
+        active_loans: number
+        active_or_approved_loans: number
+        overdue_loans: number
+      }>
+    >(
+      `SELECT COUNT(*) FILTER (WHERE loan.status = 'active')::int AS active_loans,
+              COUNT(*) FILTER (WHERE loan.status IN ('pending_disbursement', 'active', 'overdue'))::int AS active_or_approved_loans,
+              COUNT(*) FILTER (WHERE loan.status = 'overdue')::int AS overdue_loans
+         FROM credit.loans loan
+        WHERE loan.member_id = $1`,
+      [member.id],
+    )
+    const loans = loanRows[0] ?? {
+      active_loans: 0,
+      active_or_approved_loans: 0,
+      overdue_loans: 0,
+    }
+
+    const overdueInstallmentRows = await manager.query<Array<{ count: number }>>(
+      `SELECT COUNT(*)::int AS count
+         FROM credit.loan_installments installment
+         INNER JOIN credit.loans loan ON loan.id = installment.loan_id
+        WHERE loan.member_id = $1
+          AND installment.status = 'overdue'`,
+      [member.id],
+    )
+    const overdueInstallments = Number(overdueInstallmentRows[0]?.count ?? 0)
+
+    const reasons: string[] = []
+    if (member.status !== CoreMemberStatus.ACTIVE) {
+      reasons.push(
+        `Estado del socio: ${member.status}. Se requiere estado Activo para un crédito.`,
+      )
+    }
+    if (monthsAsMember < OFFICIAL_MIN_MEMBERSHIP_MONTHS) {
+      reasons.push(
+        `Antigüedad insuficiente: tiene ${monthsAsMember} ${monthsAsMember === 1 ? 'mes' : 'meses'}, se requieren ${OFFICIAL_MIN_MEMBERSHIP_MONTHS} meses.`,
+      )
+    }
+    if (savingsCents <= 0) {
+      reasons.push('No registra saldo de ahorro en la Caja.')
+    }
+    if (Number(dues.overdue_dues) > 0) {
+      reasons.push(
+        `Registra ${Number(dues.overdue_dues)} cuota(s) de aportación vencida(s) por ${money(dues.pending_amount)}.`,
+      )
+    }
+    if (Number(loans.overdue_loans) > 0 || overdueInstallments > 0) {
+      reasons.push(
+        `Registra ${Number(loans.overdue_loans)} crédito(s) vencido(s)${overdueInstallments > 0 ? ` y ${overdueInstallments} cuota(s) vencida(s)` : ''}.`,
+      )
+    }
+
+    return {
+      viable: reasons.length === 0,
+      reasons,
+      memberStatus: member.status,
+      joinedOn: dateOnly(member.joined_on),
+      monthsAsMember,
+      minMembershipMonths: OFFICIAL_MIN_MEMBERSHIP_MONTHS,
+      savingsTotal,
+      hasSavings: savingsCents > 0,
+      paidDues: money(dues.paid),
+      expectedDues: money(dues.expected),
+      paidDuesCount: Number(dues.paid_dues),
+      pendingDues: Number(dues.pending_dues),
+      overdueDues: Number(dues.overdue_dues),
+      activeLoans: Number(loans.active_loans),
+      activeOrApprovedLoans: Number(loans.active_or_approved_loans),
+      overdueLoans: Number(loans.overdue_loans),
+      overdueInstallments,
+    }
+  }
+
+  private async listActivePolicyRows(
+    manager: EntityManager,
+    associationId: string,
+  ): Promise<PolicyRow[]> {
+    const rows = await manager.query<PolicyRow[]>(
+      `SELECT DISTINCT ON (version.product_id)
+              version.*,
+              product.code AS product_code,
+              product.name AS product_name,
+              product.description AS product_description,
+              product.active AS product_active
+         FROM credit.credit_policy_versions version
+         INNER JOIN credit.credit_products product ON product.id = version.product_id
+        WHERE product.association_id = $1
+          AND product.active = true
+        ORDER BY version.product_id,
+                 (version.effective_from <= CURRENT_DATE
+                  AND (version.effective_to IS NULL OR version.effective_to >= CURRENT_DATE)) DESC,
+                 version.version DESC`,
+      [associationId],
+    )
+    const today = todayIso()
+    return rows.filter((row) => isPolicyEffective(row, today))
+  }
+
+  private policyMatchesRequest(
+    policy: PolicyRow,
+    amount: string,
+    termMonths: number,
+  ): boolean {
+    if (!policy.product_active) return false
+    const amountCents = moneyToCents(amount)
+    if (amountCents < moneyToCents(policy.min_amount)) return false
+    if (policy.max_amount !== null && amountCents > moneyToCents(policy.max_amount)) return false
+    if (termMonths < policy.min_term_months || termMonths > policy.max_term_months) return false
+    const terms = allowedTerms(policy)
+    if (terms && !terms.includes(termMonths)) return false
+    if (termMonths % policy.payment_frequency_months !== 0) return false
+    return true
+  }
+
+  private async resolveOfficialRequestPolicy(
+    manager: EntityManager,
+    associationId: string,
+    input: SubmitOfficialCreditRequestInput,
+  ): Promise<PolicyRow> {
+    if (input.policyId) {
+      const policy = await this.loadPolicyRow(manager, input.policyId, associationId)
+      if (!policy) {
+        throw new AppError(404, 'CREDIT_POLICY_NOT_FOUND', 'La política de crédito no existe.')
+      }
+      if (!isPolicyEffective(policy, todayIso())) {
+        throw new AppError(
+          409,
+          'CREDIT_POLICY_NOT_EFFECTIVE',
+          `La política del producto "${policy.product_code}" no está vigente.`,
+        )
+      }
+      return policy
+    }
+
+    if (input.productId) {
+      const policy = await this.loadLatestPolicyForProduct(manager, input.productId, associationId)
+      if (!policy) {
+        throw new AppError(404, 'CREDIT_POLICY_NOT_FOUND', 'La política de crédito no existe.')
+      }
+      if (!isPolicyEffective(policy, todayIso())) {
+        throw new AppError(
+          409,
+          'CREDIT_POLICY_NOT_EFFECTIVE',
+          `La política del producto "${policy.product_code}" no está vigente.`,
+        )
+      }
+      return policy
+    }
+
+    const activePolicies = await this.listActivePolicyRows(manager, associationId)
+    if (activePolicies.length === 0) {
+      throw new AppError(
+        409,
+        'NO_ACTIVE_CREDIT_PRODUCT',
+        'No hay productos de crédito activos para recibir la solicitud.',
+      )
+    }
+
+    const normalize = (value: string) =>
+      value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim()
+    const requestedType = normalize(input.tipoCredito ?? '')
+    let candidates = activePolicies
+    if (requestedType) {
+      const typed = activePolicies.filter((policy) => {
+        const byName = normalize(policy.product_name)
+        const byCode = normalize(policy.product_code)
+        return (
+          byName.includes(requestedType) ||
+          requestedType.includes(byName) ||
+          byCode.includes(requestedType) ||
+          requestedType.includes(byCode)
+        )
+      })
+      if (typed.length > 0) candidates = typed
+    }
+
+    return (
+      candidates.find((policy) =>
+        this.policyMatchesRequest(policy, input.amount, input.termMonths),
+      ) ?? candidates[0]!
+    )
+  }
+
+  /**
    * Recepción de una solicitud física en Ventanilla con checklist documental
    * completo. Crea la solicitud directamente en estado `recibida_comite`.
    */
@@ -2187,11 +2656,29 @@ class CreditService {
 
     const history = rows.filter((row) => row.status !== CreditApplicationStatus.RECIBIDA_COMITE)
     const decisions = await this.decisionsForApplications(history.map((row) => row.id))
+    const tasaInteresVigente = await this.getConfiguredInterestRate(
+      AppDataSource.manager,
+      associationId,
+    )
+    const memberCache = new Map<string, MemberRow>()
+    const viabilityCache = new Map<string, MemberViability>()
+    for (const row of rows) {
+      if (!memberCache.has(row.member_id)) {
+        const member = await this.loadMember(AppDataSource.manager, associationId, row.member_id)
+        memberCache.set(row.member_id, member)
+        viabilityCache.set(row.member_id, await this.computeMemberViability(AppDataSource.manager, member))
+      }
+    }
     const mapItem = (row: ApplicationRow) => {
       const list = decisions.get(row.id) ?? []
       const committeeDecision =
         list.find((item) => item.stage === 'comite' || item.stage === 'committee') ?? null
-      return { ...this.applicationListItem(row), committeeDecision }
+      return {
+        ...this.applicationListItem(row),
+        committeeDecision,
+        viability: viabilityCache.get(row.member_id) ?? null,
+        tasaInteresVigente,
+      }
     }
 
     return {
@@ -2242,6 +2729,12 @@ class CreditService {
       let nextStatus: CreditApplicationStatus
       let approvedAmount: string | null = null
       let reasonText: string
+      let formalLoan: {
+        id: string
+        loanNumber: string
+        tasaInteresAplicada: string
+        installments: number
+      } | null = null
 
       if (input.decision === 'approve') {
         approvedAmount = money(input.amountApproved ?? application.amountRequested)
@@ -2268,6 +2761,15 @@ class CreditService {
         application.recommendedAmount = approvedAmount
         nextStatus = CreditApplicationStatus.EN_REVISION_GERENCIA
         reasonText = observation || 'Aprobado en Comité y remitido a Gerencia.'
+        const tasaInteresAplicada = await this.getConfiguredInterestRate(manager, associationId)
+        formalLoan = await this.createFormalLoanForApprovedApplication(manager, {
+          associationId,
+          application,
+          policy,
+          amount: approvedAmount,
+          tasaInteresAplicada,
+          startDate: todayIso(),
+        })
       } else {
         nextStatus = CreditApplicationStatus.RECHAZADA_COMITE
         reasonText = observation
@@ -2298,7 +2800,9 @@ class CreditService {
         action: input.decision === 'approve' ? 'committee_forwarded' : 'committee_rejected',
         actorUserId: context.actorUserId!,
         actorRole,
-        publicNote: reasonText,
+        publicNote: formalLoan
+          ? `${reasonText} Crédito formal ${formalLoan.loanNumber} creado con tasa ${formalLoan.tasaInteresAplicada}% mensual.`
+          : reasonText,
       })
 
       return {
@@ -2310,6 +2814,10 @@ class CreditService {
         amountApproved: approvedAmount,
         reason: reasonText,
         actorRole,
+        loanId: formalLoan?.id ?? null,
+        loanNumber: formalLoan?.loanNumber ?? null,
+        tasaInteresAplicada: formalLoan?.tasaInteresAplicada ?? null,
+        installments: formalLoan?.installments ?? 0,
       }
     })
 
@@ -2327,6 +2835,10 @@ class CreditService {
         actorRole: result.actorRole,
         status: result.status,
         amountApproved: result.amountApproved,
+        loanId: result.loanId,
+        loanNumber: result.loanNumber,
+        tasaInteresAplicada: result.tasaInteresAplicada,
+        installments: result.installments,
       },
       reason: result.reason,
       requestId: context.requestId,
@@ -2343,7 +2855,7 @@ class CreditService {
           : 'Solicitud rechazada por el Comité de Crédito',
       message:
         result.status === CreditApplicationStatus.EN_REVISION_GERENCIA
-          ? `Tu solicitud ${result.applicationCode} fue aprobada por el Comité de Crédito y remitida a Gerencia para su revisión.`
+          ? `Tu solicitud ${result.applicationCode} fue aprobada por el Comité de Crédito y se generó el crédito formal ${result.loanNumber} con tasa ${result.tasaInteresAplicada}% mensual. Remitida a Gerencia para su revisión.`
           : `Tu solicitud ${result.applicationCode} fue rechazada por el Comité de Crédito.`,
       relatedEntityType: 'loan_application',
       relatedEntityId: result.applicationId,
@@ -3916,6 +4428,133 @@ class CreditService {
     return this.getApplication(associationId, result.applicationId)
   }
 
+  /**
+   * Crea el crédito formal y su cronograma al aprobar en Mesa de Crédito,
+   * congelando la tasa vigente configurada. Queda en estado
+   * `pending_disbursement` para que aparezca en Nómina y Cronograma; el
+   * desembolso posterior reutiliza este mismo crédito y lo activa.
+   */
+  private async createFormalLoanForApprovedApplication(
+    manager: EntityManager,
+    input: {
+      associationId: string
+      application: LoanApplication
+      policy: PolicyRow
+      amount: string
+      tasaInteresAplicada: string
+      startDate: string
+    },
+  ): Promise<{
+    id: string
+    loanNumber: string
+    tasaInteresAplicada: string
+    installments: number
+  }> {
+    const principalCents = moneyToCents(input.amount)
+    const principal = centsToMoney(principalCents)
+    const fund = await getFundForUpdate(manager, input.associationId, 'loan')
+    const modalidadPago =
+      input.application.modalidadPago || input.policy.modalidad_pago || 'CAPITAL_MAS_INTERES'
+    const amortizationMethod = modalityAmortizationMethod(modalidadPago)
+    const schedule = buildSchedule({
+      principalCents,
+      termMonths: input.application.termMonths,
+      paymentFrequencyMonths: input.policy.payment_frequency_months,
+      interestRatePercent: input.tasaInteresAplicada,
+      ratePeriod: 'monthly',
+      amortizationMethod,
+      startDate: input.startDate,
+    })
+
+    const existing = await manager.findOne(Loan, {
+      where: { applicationId: input.application.id },
+      lock: { mode: 'pessimistic_write' },
+    })
+
+    let loan: Loan
+    if (existing) {
+      if (existing.status !== CreditLoanStatus.PENDING_DISBURSEMENT) {
+        throw new AppError(
+          409,
+          'LOAN_ALREADY_CREATED',
+          `La solicitud ya tiene un crédito formal en estado ${existing.status}.`,
+        )
+      }
+      loan = existing
+      loan.policyVersionId = input.policy.id
+      loan.fundId = fund.id
+      loan.principalOriginal = principal
+      loan.principalOutstanding = principal
+      loan.interestOutstanding = '0.00'
+      loan.interestRatePercent = input.tasaInteresAplicada
+      loan.tasaInteresAplicada = input.tasaInteresAplicada
+      loan.ratePeriod = 'monthly'
+      loan.rateConvention = input.policy.rate_convention
+      loan.amortizationMethod = amortizationMethod
+      loan.paymentFrequencyMonths = input.policy.payment_frequency_months
+      loan.termMonths = input.application.termMonths
+      loan.status = CreditLoanStatus.PENDING_DISBURSEMENT
+      loan.modalidadPago = modalidadPago
+      loan.disbursedOn = null
+      loan.maturityOn = addMonthsIso(input.startDate, input.application.termMonths)
+      loan.scheduleVersion = 1
+      await manager.save(loan)
+      await manager.query('DELETE FROM credit.loan_installments WHERE loan_id = $1', [loan.id])
+    } else {
+      const loanNumber = await this.nextLoanNumber(manager)
+      loan = await manager.save(
+        manager.create(Loan, {
+          loanNumber,
+          applicationId: input.application.id,
+          memberId: input.application.memberId,
+          policyVersionId: input.policy.id,
+          fundId: fund.id,
+          disbursementId: null,
+          principalOriginal: principal,
+          principalOutstanding: principal,
+          interestOutstanding: '0.00',
+          interestRatePercent: input.tasaInteresAplicada,
+          tasaInteresAplicada: input.tasaInteresAplicada,
+          ratePeriod: 'monthly',
+          rateConvention: input.policy.rate_convention,
+          amortizationMethod,
+          paymentFrequencyMonths: input.policy.payment_frequency_months,
+          termMonths: input.application.termMonths,
+          status: CreditLoanStatus.PENDING_DISBURSEMENT,
+          modalidadPago,
+          disbursedOn: null,
+          maturityOn: addMonthsIso(input.startDate, input.application.termMonths),
+          scheduleVersion: 1,
+        }),
+      )
+    }
+
+    for (const installment of schedule) {
+      await manager.save(
+        manager.create(LoanInstallment, {
+          loanId: loan.id,
+          scheduleVersion: 1,
+          installmentNo: installment.installmentNo,
+          dueOn: installment.dueOn,
+          openingPrincipal: centsToMoney(installment.openingPrincipalCents),
+          plannedPrincipal: centsToMoney(installment.plannedPrincipalCents),
+          plannedInterest: centsToMoney(installment.plannedInterestCents),
+          plannedPayment: centsToMoney(installment.plannedPaymentCents),
+          paidPrincipal: '0.00',
+          paidInterest: '0.00',
+          status: CreditInstallmentStatus.PENDING,
+        }),
+      )
+    }
+
+    return {
+      id: loan.id,
+      loanNumber: loan.loanNumber,
+      tasaInteresAplicada: input.tasaInteresAplicada,
+      installments: schedule.length,
+    }
+  }
+
   async disburseApplication(
     associationId: string,
     applicationId: string,
@@ -4004,22 +4643,27 @@ class CreditService {
         throw new AppError(404, 'CREDIT_POLICY_NOT_FOUND', 'La política de crédito no existe.')
       }
 
-      // La tasa vigente de Configuraciones se congela en el crédito al momento
-      // de crearlo; cambios posteriores no alteran este cronograma.
-      const configuration = await configurationService.getOrCreate(manager, associationId)
-      const configuredInterestRate = Number(configuration.tasaInteresCreditoMensual)
-      if (
-        !Number.isFinite(configuredInterestRate) ||
-        configuredInterestRate < 0 ||
-        configuredInterestRate > 100
-      ) {
-        throw new AppError(
-          422,
-          'INVALID_CREDIT_INTEREST_RATE',
-          'La tasa de interés mensual configurada para créditos no es válida.',
-        )
+      // Si la Mesa de Crédito ya creó el crédito formal, se conserva la tasa
+      // congelada en ese momento. Para solicitudes históricas sin crédito
+      // previo se toma la tasa vigente de Configuraciones.
+      const existingLoan = await manager.findOne(Loan, {
+        where: { applicationId: application.id },
+        lock: { mode: 'pessimistic_write' },
+      })
+      let tasaInteresAplicada: string
+      if (existingLoan) {
+        const frozenRate = Number(existingLoan.tasaInteresAplicada)
+        if (!Number.isFinite(frozenRate) || frozenRate < 0 || frozenRate > 100) {
+          throw new AppError(
+            422,
+            'INVALID_CREDIT_INTEREST_RATE',
+            'La tasa de interés congelada del crédito formal no es válida.',
+          )
+        }
+        tasaInteresAplicada = frozenRate.toFixed(2)
+      } else {
+        tasaInteresAplicada = await this.getConfiguredInterestRate(manager, associationId)
       }
-      const tasaInteresAplicada = configuredInterestRate.toFixed(2)
 
       const eligibility = await this.evaluateEligibilityInManager(manager, associationId, {
         memberId: application.memberId,
@@ -4083,32 +4727,81 @@ class CreditService {
         startDate: input.disbursementDate,
       })
 
-      const loanNumber = await this.nextLoanNumber(manager)
-      const loan = await manager.save(
-        manager.create(Loan, {
-          loanNumber,
-          applicationId: application.id,
-          memberId: application.memberId,
-          policyVersionId: application.policyVersionId,
-          fundId: fund.id,
-          disbursementId: null,
-          principalOriginal: centsToMoney(principalCents),
-          principalOutstanding: centsToMoney(principalCents),
-          interestOutstanding: '0.00',
-          interestRatePercent: tasaInteresAplicada,
-          tasaInteresAplicada,
-          ratePeriod: 'monthly',
-          rateConvention: policy.rate_convention,
-          amortizationMethod,
-          paymentFrequencyMonths: policy.payment_frequency_months,
-          termMonths: application.termMonths,
-          status: CreditLoanStatus.ACTIVE,
-          modalidadPago,
-          disbursedOn: input.disbursementDate,
-          maturityOn: addMonthsIso(input.disbursementDate, application.termMonths),
-          scheduleVersion: 1,
-        }),
-      )
+      let loan: Loan
+      let loanNumber: string
+
+      if (existingLoan) {
+        if (existingLoan.status !== CreditLoanStatus.PENDING_DISBURSEMENT) {
+          throw new AppError(
+            409,
+            'LOAN_NOT_PENDING_DISBURSEMENT',
+            `El crédito formal ya no está pendiente de desembolso (estado: ${existingLoan.status}).`,
+          )
+        }
+        const paidRows = await manager.query<Array<{ count: string }>>(
+          `SELECT COUNT(*)::text AS count
+             FROM credit.loan_installments
+            WHERE loan_id = $1
+              AND (paid_principal > 0 OR paid_interest > 0)`,
+          [existingLoan.id],
+        )
+        if (Number(paidRows[0]?.count ?? 0) > 0) {
+          throw new AppError(
+            409,
+            'LOAN_HAS_PAYMENTS',
+            'El crédito formal ya tiene pagos registrados y no puede recalcularse.',
+          )
+        }
+
+        loan = existingLoan
+        loan.policyVersionId = application.policyVersionId
+        loan.fundId = fund.id
+        loan.principalOriginal = centsToMoney(principalCents)
+        loan.principalOutstanding = centsToMoney(principalCents)
+        loan.interestOutstanding = '0.00'
+        loan.interestRatePercent = tasaInteresAplicada
+        loan.tasaInteresAplicada = tasaInteresAplicada
+        loan.ratePeriod = 'monthly'
+        loan.rateConvention = policy.rate_convention
+        loan.amortizationMethod = amortizationMethod
+        loan.paymentFrequencyMonths = policy.payment_frequency_months
+        loan.termMonths = application.termMonths
+        loan.status = CreditLoanStatus.ACTIVE
+        loan.modalidadPago = modalidadPago
+        loan.disbursedOn = input.disbursementDate
+        loan.maturityOn = addMonthsIso(input.disbursementDate, application.termMonths)
+        loan.scheduleVersion = 1
+        loan = await manager.save(loan)
+        loanNumber = loan.loanNumber
+        await manager.query('DELETE FROM credit.loan_installments WHERE loan_id = $1', [loan.id])
+      } else {
+        loanNumber = await this.nextLoanNumber(manager)
+        loan = await manager.save(
+          manager.create(Loan, {
+            loanNumber,
+            applicationId: application.id,
+            memberId: application.memberId,
+            policyVersionId: application.policyVersionId,
+            fundId: fund.id,
+            disbursementId: null,
+            principalOriginal: centsToMoney(principalCents),
+            principalOutstanding: centsToMoney(principalCents),
+            interestOutstanding: '0.00',
+            interestRatePercent: tasaInteresAplicada,
+            tasaInteresAplicada,
+            ratePeriod: 'monthly',
+            rateConvention: policy.rate_convention,
+            amortizationMethod,
+            paymentFrequencyMonths: policy.payment_frequency_months,
+            termMonths: application.termMonths,
+            status: CreditLoanStatus.ACTIVE,
+            modalidadPago,
+            disbursedOn: input.disbursementDate,
+            maturityOn: addMonthsIso(input.disbursementDate, application.termMonths),
+            scheduleVersion: 1,
+          }),
+        )
+      }
 
       for (const installment of schedule) {
         await manager.save(

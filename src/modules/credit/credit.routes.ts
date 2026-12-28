@@ -29,6 +29,7 @@ import {
   registerApplicationDocumentSchema,
   requestDocumentsSchema,
   reviewExtensionRequestSchema,
+  submitOfficialCreditRequestSchema,
   updateApplicationSchema,
   updatePolicySchema,
 } from './credit.schema'
@@ -250,7 +251,15 @@ creditRouter.get(
 creditRouter.get(
   '/window/members',
   authenticateJwt,
-  requirePermission('loans.window'),
+  requireAnyPermission(
+    'loans.window',
+    'loans.apply',
+    'loans.read',
+    'loans.committee_approve',
+    'loans.presidency_approve',
+    'loans.disburse',
+    'loans.policy',
+  ),
   creditController.listWindowMembers,
 )
 
@@ -298,6 +307,22 @@ creditRouter.post(
  *       409: { description: Transición de estado inválida }
  *       422: { description: Datos inválidos o monto fuera de política }
  */
+creditRouter.post(
+  '/request-form/applications',
+  authenticateJwt,
+  requireAnyPermission(
+    'loans.window',
+    'loans.apply',
+    'loans.read',
+    'loans.committee_approve',
+    'loans.presidency_approve',
+    'loans.disburse',
+    'loans.policy',
+  ),
+  validateBody(submitOfficialCreditRequestSchema),
+  creditController.submitOfficialRequest,
+)
+
 creditRouter.get(
   '/committee/applications',
   authenticateJwt,

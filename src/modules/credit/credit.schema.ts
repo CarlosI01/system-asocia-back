@@ -331,6 +331,20 @@ export const receiveWindowApplicationSchema = z
     }
   })
 
+export const submitOfficialCreditRequestSchema = z
+  .object({
+    memberId: z.string().uuid('El identificador del socio debe ser un UUID válido.'),
+    policyId: z.string().uuid('El identificador de la política debe ser un UUID válido.').optional(),
+    productId: z.string().uuid('El identificador del producto debe ser un UUID válido.').optional(),
+    tipoCredito: z.string().trim().max(120).optional(),
+    amount: moneyAmountSchema,
+    termMonths: z.coerce.number().int().min(1).max(600),
+    modalidadPago: z.enum(PAYMENT_MODALITIES),
+    purpose: z.string().trim().min(3).max(1000),
+    observations: z.string().trim().max(2000).optional(),
+  })
+  .strict()
+
 export const committeeReviewSchema = z
   .object({
     decision: z.enum(['approve', 'reject']),
@@ -530,6 +544,7 @@ export type RegisterApplicationDocumentInput = z.infer<typeof registerApplicatio
 export type CommitteeDecisionInput = z.infer<typeof committeeDecisionSchema>
 export type PresidencyDecisionInput = z.infer<typeof presidencyDecisionSchema>
 export type ReceiveWindowApplicationInput = z.infer<typeof receiveWindowApplicationSchema>
+export type SubmitOfficialCreditRequestInput = z.infer<typeof submitOfficialCreditRequestSchema>
 export type CommitteeReviewInput = z.infer<typeof committeeReviewSchema>
 export type ManagementReviewInput = z.infer<typeof managementReviewSchema>
 export type CreateExtensionRequestInput = z.infer<typeof createExtensionRequestSchema>

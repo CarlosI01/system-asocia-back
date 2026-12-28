@@ -33,6 +33,7 @@ import {
   registerApplicationDocumentSchema,
   requestDocumentsSchema,
   reviewExtensionRequestSchema,
+  submitOfficialCreditRequestSchema,
   updateApplicationSchema,
   updatePolicySchema,
   type AccrualSimulationInput,
@@ -58,6 +59,7 @@ import {
   type RegisterApplicationDocumentInput,
   type RequestDocumentsInput,
   type ReviewExtensionRequestInput,
+  type SubmitOfficialCreditRequestInput,
   type UpdateApplicationInput,
   type UpdatePolicyInput,
 } from './credit.schema'
@@ -208,6 +210,19 @@ export const creditController = {
     const result = await creditService.listWindowApplications(associationIdFrom(req), query)
 
     res.status(200).json({ data: result.data, meta: result.meta, traceId: req.traceId })
+  }),
+
+  submitOfficialRequest: asyncHandler(async (req, res) => {
+    const input = parseCreditInput(
+      submitOfficialCreditRequestSchema,
+      req.body,
+    ) as SubmitOfficialCreditRequestInput
+    const data = await creditService.submitOfficialCreditRequest(
+      associationIdFrom(req),
+      input,
+      auditContextFrom(req),
+    )
+    res.status(201).json({ data, traceId: req.traceId })
   }),
 
   listCommitteeApplications: asyncHandler(async (req, res) => {
