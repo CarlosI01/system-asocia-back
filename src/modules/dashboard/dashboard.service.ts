@@ -20,8 +20,30 @@ import {
 } from '../../entities/enums'
 import { AppError } from '../../utils/AppError'
 import { adminExpenseService } from '../admin-expenses/admin-expenses.service'
+import { centsToMoney, moneyToCents } from '../finance/finance.constants'
 
 const PERIOD_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/
+
+export type DashboardInicioSummary = {
+  generatedAt: string
+  /** Suma del ahorro neto de los movimientos de Ahorro Mensual. */
+  soloAhorroIntocable: string
+  /** Gasto administrativo retenido en los pagos de Ahorro Mensual. */
+  gastosAdministrativos: string
+  /** Aportes iniciales - capital desembolsado + capital recuperado. */
+  fondoDisponibleCreditos: string
+  /** Capital + intereses pagados en créditos. */
+  totalConIntereses: string
+  /** Intereses pagados de todos los créditos. */
+  soloInteresesGenerados: string
+  breakdown: {
+    aportesIniciales: string
+    capitalDesembolsado: string
+    capitalRecuperado: string
+    movimientosAhorroMensual: number
+    pagosCredito: number
+  }
+}
 
 type FundRow = {
   id: string
@@ -328,6 +350,124 @@ class DashboardService {
       },
       alerts,
       recentActivity,
+    }
+  }
+
+  /**
+   * Resumen contable ligero del Panel de Inicio.
+   * Delega todas las sumas a PostgreSQL (SUM/COALESCE) y las ejecuta en
+   * paralelo para evitar traer movimientos a memoria.
+   */
+  async getDashboardSummary(associationId: string): Promise<DashboardInicioSummary> {
+    const [
+      association,
+      ahorroRows,
+      adminFeeRows,
+      creditPaymentRows,
+      initialContributionRows,
+      disbursementRows,
+    ] = await Promise.all([
+      AppDataSource.getRepository(Association).findOne({
+        where: { id: associationId },
+        select: { id: true },
+      }),
+      AppDataSource.query<
+        Array<{ total: string; count: string }>
+      >(
+        `SELECT COALESCE(SUM(entry.signed_amount), 0)::text AS total,
+                COUNT(*)::text AS count
+           FROM savings.savings_entries entry
+           INNER JOIN savings.member_savings_accounts account
+             ON account.id = entry.savings_account_id
+           INNER JOIN core.members member
+             ON member.id = account.member_id
+          WHERE member.association_id = $1
+            AND account.account_type IN ('contribution_certificate', 'ordinary_savings')
+            AND entry.movement_type IN (
+              'contribution',
+              'contribution_reversal',
+              'deposit',
+              'withdrawal'
+            )`,
+        [associationId],
+      ),
+      AppDataSource.query<Array<{ total: string }>>(
+        `SELECT COALESCE(SUM(receipt.admin_fee_amount), 0)::text AS total
+           FROM finance.payment_receipts receipt
+          WHERE receipt.association_id = $1
+            AND receipt.status = 'confirmed'
+            AND receipt.payment_kind IN ('savings_contribution', 'savings_deposit')`,
+        [associationId],
+      ),
+      AppDataSource.query<
+        Array<{
+          capital: string
+          total_with_interest: string
+          interest: string
+          count: string
+        }>
+      >(
+        `SELECT COALESCE(SUM(receipt.capital_amount), 0)::text AS capital,
+                COALESCE(SUM(receipt.capital_amount + receipt.interest_amount), 0)::text AS total_with_interest,
+                COALESCE(SUM(receipt.interest_amount), 0)::text AS interest,
+                COUNT(*)::text AS count
+           FROM finance.payment_receipts receipt
+          WHERE receipt.association_id = $1
+            AND receipt.status = 'confirmed'
+            AND receipt.payment_kind = 'loan_payment'`,
+        [associationId],
+      ),
+      AppDataSource.query<Array<{ total: string }>>(
+        `SELECT COALESCE(SUM(initial.total_amount), 0)::text AS total
+           FROM finance.member_initial_contributions initial
+          WHERE initial.association_id = $1`,
+        [associationId],
+      ),
+      AppDataSource.query<Array<{ total: string }>>(
+        `SELECT COALESCE(SUM(disbursement.amount), 0)::text AS total
+           FROM finance.disbursements disbursement
+           INNER JOIN finance.funds fund
+             ON fund.id = disbursement.fund_id
+          WHERE fund.association_id = $1
+            AND disbursement.kind = 'loan_disbursement'
+            AND disbursement.status = 'executed'`,
+        [associationId],
+      ),
+    ])
+
+    if (!association) {
+      throw new AppError(404, 'ORGANIZATION_NOT_FOUND', 'La organización no existe.')
+    }
+
+    const ahorroRow = ahorroRows[0]
+    const adminFeeRow = adminFeeRows[0]
+    const creditPaymentRow = creditPaymentRows[0]
+    const initialContributionRow = initialContributionRows[0]
+    const disbursementRow = disbursementRows[0]
+
+    const aportesIniciales = toMoney(initialContributionRow?.total ?? 0)
+    const capitalDesembolsado = toMoney(disbursementRow?.total ?? 0)
+    const capitalRecuperado = toMoney(creditPaymentRow?.capital ?? 0)
+    const fondoDisponibleCreditos = centsToMoney(
+      moneyToCents(aportesIniciales) -
+        moneyToCents(capitalDesembolsado) +
+        moneyToCents(capitalRecuperado),
+    )
+
+    return {
+      generatedAt: new Date().toISOString(),
+      soloAhorroIntocable: toMoney(ahorroRow?.total ?? 0),
+      gastosAdministrativos: toMoney(adminFeeRow?.total ?? 0),
+      fondoDisponibleCreditos,
+      totalConIntereses: toMoney(creditPaymentRow?.total_with_interest ?? 0),
+      soloInteresesGenerados: toMoney(creditPaymentRow?.interest ?? 0),
+      breakdown: {
+        aportesIniciales,
+        capitalDesembolsado,
+        capitalRecuperado,
+        movimientosAhorroMensual: toInt(ahorroRow?.count),
+        pagosCredito: toInt(creditPaymentRow?.count),
+      },
     }
   }
 

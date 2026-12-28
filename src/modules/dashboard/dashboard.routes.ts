@@ -115,6 +115,53 @@ const router = Router()
  *       422:
  *         description: Período inválido
  */
+/**
+ * @openapi
+ * /api/v1/dashboard/inicio:
+ *   get:
+ *     tags: [Dashboard]
+ *     summary: Resumen contable ligero del Panel de Inicio
+ *     description: |
+ *       Devuelve en un único JSON las cinco métricas agregadas del Inicio
+ *       (ahorro neto intocable, gastos administrativos retenidos, fondo
+ *       disponible para créditos, total recuperado con intereses e intereses
+ *       generados). Los cálculos se ejecutan en PostgreSQL con SUM/COALESCE
+ *       en paralelo. Disponible para cualquier usuario autenticado.
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Resumen contable del Inicio
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     generatedAt: { type: string, format: date-time }
+ *                     soloAhorroIntocable: { type: string, example: '3424.00' }
+ *                     gastosAdministrativos: { type: string, example: '1.00' }
+ *                     fondoDisponibleCreditos: { type: string, example: '-2631.81' }
+ *                     totalConIntereses: { type: string, example: '509.02' }
+ *                     soloInteresesGenerados: { type: string, example: '40.83' }
+ *                     breakdown:
+ *                       type: object
+ *                       properties:
+ *                         aportesIniciales: { type: string }
+ *                         capitalDesembolsado: { type: string }
+ *                         capitalRecuperado: { type: string }
+ *                         movimientosAhorroMensual: { type: integer }
+ *                         pagosCredito: { type: integer }
+ *                 traceId: { type: string }
+ *       401:
+ *         description: Token ausente, inválido o sesión revocada
+ *       404:
+ *         description: Organización no encontrada
+ */
+router.get('/inicio', authenticateJwt, dashboardController.inicio)
+
 router.get(
   '/summary',
   authenticateJwt,

@@ -9,4 +9,10 @@ export const dashboardController = {
 
     res.status(200).json({ data, traceId: req.traceId })
   }),
+
+  inicio: asyncHandler(async (req, res) => {
+    const data = await dashboardService.getDashboardSummary(associationIdFrom(req))
+
+    res.status(200).json({ data, traceId: req.traceId })
+  }),
 }
