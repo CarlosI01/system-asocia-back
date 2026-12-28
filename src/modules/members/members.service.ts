@@ -7,7 +7,9 @@ import { AppDataSource } from '../../config/database'
 import { env } from '../../config/env'
 import { logger } from '../../config/logger'
 import {
+  ContributionDue,
   ContributionMissEvent,
+  ContributionPlan,
   Member,
   MemberDocument,
   MemberStatusEvent,
@@ -25,6 +27,7 @@ import {
   CreditInstallmentStatus,
   FinancePaymentStatus,
   InsuranceCoverageStatus,
+  SavingsDueStatus,
 } from '../../entities/enums'
 import { AppError } from '../../utils/AppError'
 import { decryptPii, encryptPii, hmacHex, normalizeEmail } from '../../utils/crypto'
@@ -32,7 +35,7 @@ import { auditService } from '../audit/audit.service'
 import type { AuditContext } from '../audit/audit.context'
 import { findMemberIdForUser } from '../authorization/authorization.service'
 import { configurationService } from '../configuration/configuration.service'
-import { medioPagoFor } from '../finance/finance.constants'
+import { currentPeriod, medioPagoFor } from '../finance/finance.constants'
 import { getFundForUpdate, memberFundBalances, nextReceiptNumber } from '../finance/ledger.service'
 import { initialContributionConfig } from './initial-contribution'
 import {
@@ -1014,7 +1017,7 @@ class MembersService {
              ON receipt.journal_entry_id = journal.id
             AND receipt.member_id = account.member_id
           WHERE account.member_id = $1
-            AND account.account_type = 'contribution_certificate'
+            AND account.account_type IN ('contribution_certificate', 'ordinary_savings')
           ORDER BY entry.value_date DESC, entry.recognized_at DESC, entry.id DESC`,
         [memberId],
       ),
@@ -1166,6 +1169,13 @@ class MembersService {
         context,
       )
 
+      // Ahorro Mensual obligatorio: el socio activo queda con la obligacion
+      // pendiente del periodo actual ademas de su Aporte Inicial.
+      const currentDue =
+        status === CoreMemberStatus.ACTIVE
+          ? await this.ensureCurrentContributionDue(manager, associationId, member.id)
+          : null
+
       const initialCredentials = await this.createPortalAccess(
         manager,
         associationId,
@@ -1186,6 +1196,7 @@ class MembersService {
         contactKinds: [...new Set(contactSpecs.map((spec) => spec.kind))],
         initialAccounts,
         initialContribution,
+        currentDue,
         initialCredentials,
       }
     })
@@ -1218,6 +1229,7 @@ class MembersService {
         contactKinds: created.contactKinds,
         initialAccounts: created.initialAccounts,
         initialContribution: created.initialContribution,
+        currentDue: created.currentDue,
         portalUsername: created.initialCredentials.username,
         mustChangePassword: true,
       },
@@ -1850,6 +1862,81 @@ class MembersService {
    * Crea, dentro de la misma transacción del alta, las tres cuentas base del
    * socio. Es idempotente por el índice único parcial (member_id, account_type).
    */
+  /**
+   * Genera la obligacion de Ahorro Mensual del periodo actual para el socio
+   * recien creado. No marca pagado el Aporte Inicial: son conceptos distintos.
+   */
+  private async ensureCurrentContributionDue(
+    manager: EntityManager,
+    associationId: string,
+    memberId: string,
+  ): Promise<{ id: string; period: string; expectedAmount: string } | null> {
+    const period = currentPeriod()
+    const [year = 0, month = 1] = period.split('-').map(Number)
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate()
+    const periodEnd = `${period}-${String(lastDay).padStart(2, '0')}`
+
+    const planRows = await manager.query<
+      Array<{ id: string; amount: string; due_day: number }>
+    >(
+      `SELECT id, amount::text AS amount, due_day
+         FROM savings.contribution_plans
+        WHERE association_id = $1
+          AND status = 'active'
+          AND effective_from <= $2::date
+          AND (effective_to IS NULL OR effective_to >= $2::date)
+        ORDER BY effective_from DESC
+        LIMIT 1`,
+      [associationId, periodEnd],
+    )
+    const plan = planRows[0]
+    if (!plan) return null
+
+    const accountRows = await manager.query<Array<{ id: string }>>(
+      `SELECT id
+         FROM savings.member_savings_accounts
+        WHERE member_id = $1
+          AND account_type = 'contribution_certificate'
+          AND status = 'active'
+        ORDER BY opened_on DESC
+        LIMIT 1`,
+      [memberId],
+    )
+    const account = accountRows[0]
+    if (!account) return null
+
+    const existing = await manager.findOne(ContributionDue, {
+      where: { memberId, periodKey: period },
+    })
+    if (existing) {
+      return {
+        id: existing.id,
+        period,
+        expectedAmount: toMoney(existing.expectedAmount),
+      }
+    }
+
+    const configuration = await configurationService.getOrCreate(manager, associationId)
+    const expectedAmount = toMoney(
+      configuration.montoAportacionMensual ?? plan.amount,
+    )
+    const dueDay = Math.min(Math.max(Number(plan.due_day), 1), lastDay)
+    const due = await manager.save(
+      manager.create(ContributionDue, {
+        memberId,
+        savingsAccountId: account.id,
+        planId: plan.id,
+        periodKey: period,
+        dueOn: `${period}-${String(dueDay).padStart(2, '0')}`,
+        expectedAmount,
+        paidAmount: '0.00',
+        status: SavingsDueStatus.PENDING,
+      }),
+    )
+
+    return { id: due.id, period, expectedAmount }
+  }
+
   private async initializeBaseAccounts(
     manager: EntityManager,
     associationId: string,
@@ -2570,8 +2657,12 @@ class MembersService {
                 COUNT(*) FILTER (WHERE status = 'active')::int AS active,
                 COUNT(*) FILTER (WHERE status = 'overdue')::int AS overdue,
                 COUNT(*) FILTER (WHERE status IN ('pending_disbursement', 'active', 'overdue'))::int AS active_or_approved,
-                COALESCE(SUM(principal_outstanding), 0)::text AS principal_outstanding,
-                COALESCE(SUM(interest_outstanding), 0)::text AS interest_outstanding
+                COALESCE(SUM(principal_outstanding) FILTER (
+                  WHERE status IN ('pending_disbursement', 'active', 'overdue')
+                ), 0)::text AS principal_outstanding,
+                COALESCE(SUM(interest_outstanding) FILTER (
+                  WHERE status IN ('pending_disbursement', 'active', 'overdue')
+                ), 0)::text AS interest_outstanding
          FROM credit.loans
          WHERE member_id = $1`,
         [memberId],

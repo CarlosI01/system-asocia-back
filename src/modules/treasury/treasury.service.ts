@@ -1,6 +1,7 @@
 import type { EntityManager } from 'typeorm'
 import { AppDataSource } from '../../config/database'
 import {
+  ContributionDue,
   ContributionPlan,
   Member,
   MemberSavingsAccount,
@@ -10,6 +11,7 @@ import {
 import {
   CoreMemberStatus,
   FinancePaymentStatus,
+  SavingsDueStatus,
 } from '../../entities/enums'
 import { AppError } from '../../utils/AppError'
 import { auditService } from '../audit/audit.service'
@@ -985,6 +987,18 @@ class TreasuryService {
             note: input.note ?? input.description,
           }),
         )
+
+        // El deposito de Ahorro Mensual en el Fondo de la Caja (cuenta
+        // ordinaria) tambien cancela la obligacion del periodo vigente.
+        if (isInflow) {
+          await this.syncContributionDueFromDeposit(
+            manager,
+            associationId,
+            member.id,
+            bookedOn,
+            amountCents,
+          )
+        }
       }
 
       const cashAfter = cashBefore + (isInflow ? amountCents : -amountCents)
@@ -1186,6 +1200,76 @@ class TreasuryService {
         status: 'active',
       }),
     )
+  }
+
+  private async syncContributionDueFromDeposit(
+    manager: import('typeorm').EntityManager,
+    associationId: string,
+    memberId: string,
+    bookedOn: string,
+    amountCents: number,
+  ): Promise<void> {
+    const period = bookedOn.slice(0, 7)
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period) || amountCents <= 0) return
+
+    let due = await manager.findOne(ContributionDue, {
+      where: { memberId, periodKey: period },
+      lock: { mode: 'pessimistic_write' },
+    })
+
+    if (due && (due.status === SavingsDueStatus.WAIVED || due.status === SavingsDueStatus.CANCELLED)) {
+      return
+    }
+
+    if (!due) {
+      const plan = await this.activePlan(manager, associationId, bookedOn)
+      if (!plan) return
+
+      const accountRows = await manager.query<Array<{ id: string }>>(
+        `SELECT id
+           FROM savings.member_savings_accounts
+          WHERE member_id = $1
+            AND account_type = 'contribution_certificate'
+            AND status = 'active'
+          ORDER BY opened_on DESC
+          LIMIT 1`,
+        [memberId],
+      )
+      const account = accountRows[0]
+      if (!account) return
+
+      const configuration = await configurationService.getOrCreate(manager, associationId)
+      const expectedAmount = money(
+        configuration.montoAportacionMensual ?? plan.amount,
+      )
+      const [yearPart = 0, monthPart = 1] = period.split('-').map(Number)
+      const lastDay = new Date(Date.UTC(yearPart, monthPart, 0)).getUTCDate()
+      const dueDay = Math.min(Math.max(Number(plan.dueDay), 1), lastDay)
+
+      due = await manager.save(
+        manager.create(ContributionDue, {
+          memberId,
+          savingsAccountId: account.id,
+          planId: plan.id,
+          periodKey: period,
+          dueOn: `${period}-${String(dueDay).padStart(2, '0')}`,
+          expectedAmount,
+          paidAmount: '0.00',
+          status: SavingsDueStatus.PENDING,
+        }),
+      )
+    }
+
+    const expectedCents = moneyToCents(due.expectedAmount)
+    const paidCents = moneyToCents(due.paidAmount)
+
+    if (expectedCents <= 0 || paidCents >= expectedCents) return
+
+    const nextPaidCents = Math.min(expectedCents, paidCents + amountCents)
+    due.paidAmount = centsToMoney(nextPaidCents)
+    due.status =
+      nextPaidCents >= expectedCents ? SavingsDueStatus.PAID : SavingsDueStatus.PARTIAL
+    await manager.save(due)
   }
 
   private sourceType(
