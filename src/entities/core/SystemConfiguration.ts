@@ -207,6 +207,14 @@ export class SystemConfiguration {
   })
   creditoAutoridades!: CreditAuthorities
 
+  @Column({
+    name: 'ciudad_credito',
+    type: 'varchar',
+    length: 120,
+    default: 'Vinces',
+  })
+  ciudadCredito!: string
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date
 

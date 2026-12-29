@@ -24,6 +24,7 @@ const DEFAULT_ADMIN_EXPENSE = '1.00'
 const DEFAULT_ANNUAL_SAVINGS_LOCK_DAYS = 365
 const DEFAULT_ATTENDANCE_FINE = '5.00'
 const DEFAULT_CREDIT_INTEREST_RATE = '2.0000'
+const DEFAULT_CREDIT_CITY = 'Vinces'
 const DEFAULT_PLANILLA_LUZ_OBLIGATORIA = false
 const DEFAULT_AUTHORIZATION_TEXT =
   'Autorizo a la Caja de Ahorro de la Asociación 15 de Septiembre a solicitar, verificar, conservar y tratar mi información personal y financiera para la gestión de mi membresía, ahorros, créditos y demás servicios institucionales.'
@@ -52,6 +53,7 @@ export type ConfigurationDto = {
   creditoGastosAdministrativos: string
   creditoDesgravamen: string
   creditoAutoridades: CreditAuthorities
+  ciudadCredito: string
   createdAt: string
   updatedAt: string
 }
@@ -115,6 +117,7 @@ function toDto(row: SystemConfiguration): ConfigurationDto {
     ).toFixed(2),
     creditoDesgravamen: Number(row.creditoDesgravamen ?? '0').toFixed(2),
     creditoAutoridades: normalizeCreditAuthorities(row.creditoAutoridades),
+    ciudadCredito: row.ciudadCredito?.trim() || DEFAULT_CREDIT_CITY,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -168,6 +171,7 @@ class ConfigurationService {
       creditoGastosAdministrativos: '0.00',
       creditoDesgravamen: '0.00',
       creditoAutoridades: normalizeCreditAuthorities(null),
+      ciudadCredito: DEFAULT_CREDIT_CITY,
     })
 
     try {
@@ -261,6 +265,9 @@ class ConfigurationService {
       }
       if (input.creditoAutoridades !== undefined) {
         current.creditoAutoridades = normalizeCreditAuthorities(input.creditoAutoridades)
+      }
+      if (input.ciudadCredito !== undefined) {
+        current.ciudadCredito = input.ciudadCredito
       }
 
       await manager.save(current)

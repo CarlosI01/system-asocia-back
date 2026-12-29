@@ -110,6 +110,12 @@ export const updateConfigurationSchema = z
     creditoGastosAdministrativos: nonNegativeAmountSchema.optional(),
     creditoDesgravamen: nonNegativeAmountSchema.optional(),
     creditoAutoridades: creditAuthoritiesSchema.optional(),
+    ciudadCredito: z
+      .string()
+      .trim()
+      .min(2, 'La ciudad de la sesión del Comité debe tener al menos 2 caracteres.')
+      .max(120)
+      .optional(),
     reason: z.string().trim().max(500).optional(),
   })
   .strict()
@@ -133,7 +139,8 @@ export const updateConfigurationSchema = z
       value.comiteIntegrantes !== undefined ||
       value.creditoGastosAdministrativos !== undefined ||
       value.creditoDesgravamen !== undefined ||
-      value.creditoAutoridades !== undefined,
+      value.creditoAutoridades !== undefined ||
+      value.ciudadCredito !== undefined,
     'Debe enviar al menos un campo de configuración.',
   )
 
