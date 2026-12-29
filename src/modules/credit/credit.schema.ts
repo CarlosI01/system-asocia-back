@@ -387,6 +387,15 @@ export const submitOfficialCreditRequestSchema = z
   })
   .strict()
 
+export const committeeVoteSchema = z
+  .object({
+    nombre: z.string().trim().min(1, 'El nombre del integrante es obligatorio.').max(160),
+    cedula: z.string().trim().max(40).optional().default(''),
+    cargo: z.string().trim().max(120).optional().default(''),
+    voto: z.enum(['A favor', 'En contra', 'Ausente']),
+  })
+  .strict()
+
 export const committeeReviewSchema = z
   .object({
     decision: z.enum(['approve', 'reject']),
@@ -400,6 +409,7 @@ export const committeeReviewSchema = z
     gastosAdministrativos: nonNegativeMoneySchema.optional(),
     desgravamen: nonNegativeMoneySchema.optional(),
     descripcionPrenda: z.string().trim().max(1000).optional(),
+    votacionComite: z.array(committeeVoteSchema).max(20).optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -451,6 +461,31 @@ export const committeeReviewSchema = z
         path: ['horaFin'],
         message: 'La hora de fin no puede ser anterior a la hora de inicio.',
       })
+    }
+    const votos = value.votacionComite ?? []
+    if (votos.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['votacionComite'],
+        message: 'Registra la asistencia y votación de los integrantes del Comité.',
+      })
+    } else {
+      const aFavor = votos.filter((vote) => vote.voto === 'A favor').length
+      const enContra = votos.filter((vote) => vote.voto === 'En contra').length
+      if (aFavor < 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['votacionComite'],
+          message:
+            'No se alcanza el quórum mínimo: se requiere al menos 1 voto a favor para aprobar en Comité.',
+        })
+      } else if (aFavor <= enContra) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['votacionComite'],
+          message: `No se alcanza la mayoría a favor (${aFavor} a favor · ${enContra} en contra). Se necesitan más votos a favor que en contra para aprobar.`,
+        })
+      }
     }
   })
 

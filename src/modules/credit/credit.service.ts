@@ -31,6 +31,7 @@ import {
   FinancePaymentStatus,
 } from '../../entities/enums'
 import { normalizeCreditAuthorities } from '../../entities/core/SystemConfiguration'
+import { normalizeCommitteeVotes } from '../../entities/credit/LoanApplication'
 import { AppError } from '../../utils/AppError'
 import { decryptPii, hmacHex } from '../../utils/crypto'
 import { auditService } from '../audit/audit.service'
@@ -270,6 +271,7 @@ type ApplicationRow = {
   credito_desgravamen: string | null
   descripcion_prenda: string | null
   credito_autoridades: unknown
+  votacion_comite: unknown
   created_at: Date | string
   submitted_at: Date | string | null
   updated_at: Date | string
@@ -1745,6 +1747,7 @@ class CreditService {
             desgravamen,
             descripcionPrenda: row.descripcion_prenda ?? '',
             autoridades: normalizeCreditAuthorities(row.credito_autoridades),
+            votacionComite: normalizeCommitteeVotes(row.votacion_comite),
             tasaInteresAplicada: loans[0]
               ? creditRate(loans[0].tasa_interes_aplicada)
               : null,
@@ -3632,6 +3635,30 @@ class CreditService {
             'Completa los datos de la sesión del Comité (acta, ciudad, horas y descripción de la prenda) para generar los documentos oficiales.',
           )
         }
+        const votacionComite = normalizeCommitteeVotes(input.votacionComite)
+        if (votacionComite.length === 0) {
+          throw new AppError(
+            422,
+            'COMMITTEE_VOTING_REQUIRED',
+            'Registra la asistencia y votación de los integrantes del Comité.',
+          )
+        }
+        const votesInFavor = votacionComite.filter((vote) => vote.voto === 'A favor').length
+        const votesAgainst = votacionComite.filter((vote) => vote.voto === 'En contra').length
+        if (votesInFavor < 1) {
+          throw new AppError(
+            422,
+            'COMMITTEE_QUORUM_REQUIRED',
+            'No se alcanza el quórum mínimo: se requiere al menos 1 voto a favor para aprobar en Comité.',
+          )
+        }
+        if (votesInFavor <= votesAgainst) {
+          throw new AppError(
+            422,
+            'COMMITTEE_MAJORITY_REQUIRED',
+            `No se alcanza la mayoría a favor (${votesInFavor} a favor · ${votesAgainst} en contra). Se necesitan más votos a favor que en contra para aprobar.`,
+          )
+        }
         const totalLiquidarCents =
           moneyToCents(approvedAmount) -
           moneyToCents(gastosAdministrativos) -
@@ -3661,6 +3688,7 @@ class CreditService {
         application.creditoAutoridades = normalizeCreditAuthorities(
           creditConfiguration.creditoAutoridades,
         )
+        application.votacionComite = votacionComite
         nextStatus = CreditApplicationStatus.PENDIENTE_FIRMA
         reasonText =
           observation ||
@@ -3756,6 +3784,7 @@ class CreditService {
               gastosAdministrativos: input.gastosAdministrativos,
               desgravamen: input.desgravamen,
               descripcionPrenda: input.descripcionPrenda,
+              votacionComite: normalizeCommitteeVotes(input.votacionComite),
             }
           : null,
       },

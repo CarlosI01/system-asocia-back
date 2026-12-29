@@ -13,6 +13,41 @@ import type { CreditAuthorities } from '../core/SystemConfiguration'
 import { CreditPolicyVersion } from '../credit/CreditPolicyVersion'
 import { CreditApplicationStatus } from '../enums'
 
+export type CreditCommitteeVoteValue = 'A favor' | 'En contra' | 'Ausente'
+
+export type CreditCommitteeVoteRecord = {
+  nombre: string
+  cedula: string
+  cargo: string
+  voto: CreditCommitteeVoteValue
+}
+
+export const CREDIT_COMMITTEE_VOTE_VALUES: readonly CreditCommitteeVoteValue[] = [
+  'A favor',
+  'En contra',
+  'Ausente',
+]
+
+export function normalizeCommitteeVotes(value: unknown): CreditCommitteeVoteRecord[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item) => {
+      const text = (key: string) => (typeof item[key] === 'string' ? String(item[key]).trim() : '')
+      const rawVote = text('voto')
+      const voto = (CREDIT_COMMITTEE_VOTE_VALUES as readonly string[]).includes(rawVote)
+        ? (rawVote as CreditCommitteeVoteValue)
+        : 'Ausente'
+      return {
+        nombre: text('nombre'),
+        cedula: text('cedula'),
+        cargo: text('cargo'),
+        voto,
+      }
+    })
+    .filter((item) => item.nombre.length > 0)
+}
+
 @Entity({ schema: 'credit', name: 'loan_applications' })
 export class LoanApplication {
   @PrimaryGeneratedColumn('uuid')
@@ -102,6 +137,10 @@ export class LoanApplication {
 
   @Column({ name: 'credito_autoridades', type: 'jsonb', nullable: true })
   creditoAutoridades!: CreditAuthorities | null
+
+  /** Asistencia y votación de los integrantes del Comité en la sesión. */
+  @Column({ name: 'votacion_comite', type: 'jsonb', nullable: true })
+  votacionComite!: CreditCommitteeVoteRecord[] | null
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date
