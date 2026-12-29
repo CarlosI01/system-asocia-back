@@ -417,6 +417,22 @@ type MemberViability = {
   overdueInstallments: number
 }
 
+type MemberSolvency = {
+  antiguedadMeses: number
+  cumpleAntiguedad: boolean
+  ahorroAcumulado: number
+  aportesPendientesCount: number
+  aportesAlDia: boolean
+  multasPendientesCount: number
+  multasPendientesTotal: number
+  sinMultas: boolean
+  creditosActivosCount: number
+  saldoDeudaTotal: number
+  cuotasVencidasCount: number
+  sinMora: boolean
+  dictamenAutomatico: 'APTO' | 'CON_OBSERVACIONES'
+}
+
 const CREDIT_DOCUMENT_STORAGE_ROOT =
   process.env.CREDIT_DOCUMENTS_DIR?.trim() ||
   path.join(process.cwd(), 'storage', 'credit-documents')
@@ -1638,10 +1654,10 @@ class CreditService {
       this.getConfiguredInterestRate(AppDataSource.manager, associationId),
       this.loadMemberIdentityNumber(AppDataSource.manager, row.member_id),
     ])
-    const viability = await this.computeMemberViability(
-      AppDataSource.manager,
-      viabilityMember,
-    )
+    const [viability, solvencia] = await Promise.all([
+      this.computeMemberViability(AppDataSource.manager, viabilityMember),
+      this.computeMemberSolvency(AppDataSource.manager, associationId, viabilityMember),
+    ])
 
     const mappedDocuments = documents.map((item) => ({
       id: item.id,
@@ -1822,6 +1838,7 @@ class CreditService {
       checklist,
       checklistComplete: checklist.every((item) => item.complete),
       viability,
+      solvencia,
       tasaInteresVigente,
     }
   }
@@ -2993,6 +3010,111 @@ class CreditService {
       activeOrApprovedLoans: Number(loans.active_or_approved_loans),
       overdueLoans: Number(loans.overdue_loans),
       overdueInstallments,
+    }
+  }
+
+  /**
+   * Evaluación automática de solvencia del socio usando PostgreSQL:
+   * antigüedad mínima (3 meses), aportes/ahorros, multas pendientes y
+   * créditos/cuotas vencidas.
+   */
+  private async computeMemberSolvency(
+    manager: EntityManager,
+    associationId: string,
+    member: MemberRow,
+  ): Promise<MemberSolvency> {
+    const antiguedadMeses = fullMonthsBetween(dateOnly(member.joined_on), todayIso())
+    const cumpleAntiguedad = antiguedadMeses >= OFFICIAL_MIN_MEMBERSHIP_MONTHS
+
+    const [savingsRaw, contributionRows, fineRows, loanRows, overdueLoanRows, overdueInstallmentRows] =
+      await Promise.all([
+        memberSavingsBalance(manager, member.id),
+        manager.query<Array<{ count: number }>>(
+          `SELECT COUNT(*)::int AS count
+             FROM savings.contribution_dues due
+            WHERE due.member_id = $1
+              AND due.status NOT IN ('waived', 'cancelled')
+              AND due.paid_amount < due.expected_amount`,
+          [member.id],
+        ),
+        manager.query<Array<{ count: number; total: string }>>(
+          `SELECT COUNT(*)::int AS count,
+                  COALESCE(SUM(fine.amount - fine.paid_amount), 0)::text AS total
+             FROM governance.fines fine
+             INNER JOIN governance.meetings meeting ON meeting.id = fine.meeting_id
+            WHERE fine.member_id = $1
+              AND meeting.association_id = $2
+              AND fine.status NOT IN ('paid', 'waived', 'cancelled')
+              AND fine.paid_amount < fine.amount`,
+          [member.id, associationId],
+        ),
+        manager.query<Array<{ active_count: number; balance: string }>>(
+          `SELECT COUNT(*)::int AS active_count,
+                  COALESCE(SUM(loan.principal_outstanding + loan.interest_outstanding), 0)::text AS balance
+             FROM credit.loans loan
+            WHERE loan.member_id = $1
+              AND loan.status IN ('active', 'overdue')`,
+          [member.id],
+        ),
+        manager.query<Array<{ count: number }>>(
+          `SELECT COUNT(*)::int AS count
+             FROM credit.loans loan
+            WHERE loan.member_id = $1
+              AND loan.status = 'overdue'`,
+          [member.id],
+        ),
+        manager.query<Array<{ count: number }>>(
+          `SELECT COUNT(*)::int AS count
+             FROM credit.loan_installments installment
+             INNER JOIN credit.loans loan ON loan.id = installment.loan_id
+            WHERE loan.member_id = $1
+              AND loan.status NOT IN ('cancelled', 'written_off')
+              AND (
+                installment.status = 'overdue'
+                OR (
+                  installment.status NOT IN ('paid', 'waived')
+                  AND installment.due_on < CURRENT_DATE
+                )
+              )`,
+          [member.id],
+        ),
+      ])
+
+    const ahorroAcumulado = Number(money(savingsRaw))
+    const aportesPendientesCount = Number(contributionRows[0]?.count ?? 0)
+    const aportesAlDia = aportesPendientesCount === 0
+    const multasPendientesCount = Number(fineRows[0]?.count ?? 0)
+    const multasPendientesTotal = Number(money(fineRows[0]?.total ?? '0'))
+    const sinMultas = multasPendientesCount === 0
+    const creditosActivosCount = Number(loanRows[0]?.active_count ?? 0)
+    const saldoDeudaTotal = Number(money(loanRows[0]?.balance ?? '0'))
+    const cuotasVencidasCount = Number(overdueInstallmentRows[0]?.count ?? 0)
+    const sinMora =
+      cuotasVencidasCount === 0 && Number(overdueLoanRows[0]?.count ?? 0) === 0
+    const dictamenAutomatico: MemberSolvency['dictamenAutomatico'] =
+      cumpleAntiguedad &&
+      aportesAlDia &&
+      sinMultas &&
+      sinMora &&
+      creditosActivosCount === 0 &&
+      saldoDeudaTotal <= 0
+        ? 'APTO'
+        : 'CON_OBSERVACIONES'
+
+    return {
+      antiguedadMeses,
+      cumpleAntiguedad,
+      ahorroAcumulado,
+      aportesPendientesCount,
+      aportesAlDia,
+      multasPendientesCount,
+      multasPendientesTotal,
+      sinMultas,
+      creditosActivosCount,
+      saldoDeudaTotal,
+      cuotasVencidasCount,
+      sinMora,
+      dictamenAutomatico,
     }
   }
 
