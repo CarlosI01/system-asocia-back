@@ -26,6 +26,14 @@ export const nonNegativeAmountSchema = rawMoneySchema
     'El monto excede el límite permitido.',
   )
 
+export const committeeMemberSchema = z
+  .object({
+    nombre: z.string().trim().max(160),
+    cedula: z.string().trim().max(40),
+    cargo: z.string().trim().max(120),
+  })
+  .strict()
+
 export const creditInterestRateSchema = z
   .union([
     z.number().finite(),
@@ -82,6 +90,10 @@ export const updateConfigurationSchema = z
       .min(10, 'El texto de términos y condiciones debe tener al menos 10 caracteres.')
       .max(2000)
       .optional(),
+    comiteIntegrantes: z
+      .array(committeeMemberSchema)
+      .max(4, 'El Comité de Crédito admite hasta 4 integrantes en el PDF oficial.')
+      .optional(),
     reason: z.string().trim().max(500).optional(),
   })
   .strict()
@@ -101,7 +113,8 @@ export const updateConfigurationSchema = z
       value.tasaInteresCreditoMensual !== undefined ||
       value.planillaLuzObligatoria !== undefined ||
       value.textoAutorizacionCaja !== undefined ||
-      value.textoTerminosCondiciones !== undefined,
+      value.textoTerminosCondiciones !== undefined ||
+      value.comiteIntegrantes !== undefined,
     'Debe enviar al menos un campo de configuración.',
   )
 

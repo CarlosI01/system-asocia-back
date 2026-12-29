@@ -10,6 +10,12 @@ import {
 } from 'typeorm'
 import { Association } from './Association'
 
+export type CommitteeMember = {
+  nombre: string
+  cedula: string
+  cargo: string
+}
+
 /**
  * Configuración operativa de la asociación.
  *
@@ -124,6 +130,13 @@ export class SystemConfiguration {
     default: 'He leído y acepto los términos y condiciones de la Caja de Ahorro.',
   })
   textoTerminosCondiciones!: string
+
+  @Column({
+    name: 'comite_integrantes',
+    type: 'jsonb',
+    default: () => "'[]'::jsonb",
+  })
+  comiteIntegrantes!: CommitteeMember[]
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date

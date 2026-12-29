@@ -107,6 +107,9 @@ export function createApp() {
   // (PDF/imagen) en una sola solicitud; se permite un límite mayor solo en
   // esa ruta sin relajar el límite general de la API.
   app.use(`${env.API_PREFIX}/credit/window`, express.json({ limit: '8mb' }))
+  // La subida del documento firmado (PDF/imagen) viaja en base64 hacia las
+  // solicitudes de crédito; se permite el mismo límite amplio que Ventanilla.
+  app.use(`${env.API_PREFIX}/credit/applications`, express.json({ limit: '8mb' }))
   app.use(express.json({ limit: env.BODY_LIMIT }))
   app.use(express.urlencoded({ extended: false, limit: env.BODY_LIMIT }))
 

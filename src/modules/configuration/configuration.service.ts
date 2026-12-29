@@ -5,6 +5,7 @@ import {
   ContributionPlan,
   SystemConfiguration,
 } from '../../entities'
+import type { CommitteeMember } from '../../entities/core/SystemConfiguration'
 import { AppError } from '../../utils/AppError'
 import { auditService } from '../audit/audit.service'
 import type { AuditContext } from '../audit/audit.context'
@@ -43,8 +44,22 @@ export type ConfigurationDto = {
   planillaLuzObligatoria: boolean
   textoAutorizacionCaja: string
   textoTerminosCondiciones: string
+  comiteIntegrantes: CommitteeMember[]
   createdAt: string
   updatedAt: string
+}
+
+function normalizeCommitteeMembers(value: unknown): CommitteeMember[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item) => ({
+      nombre: typeof item.nombre === 'string' ? item.nombre.trim() : '',
+      cedula: typeof item.cedula === 'string' ? item.cedula.trim() : '',
+      cargo: typeof item.cargo === 'string' ? item.cargo.trim() : '',
+    }))
+    .filter((item) => Boolean(item.nombre || item.cedula || item.cargo))
+    .slice(0, 4)
 }
 
 function toDto(row: SystemConfiguration): ConfigurationDto {
@@ -87,6 +102,7 @@ function toDto(row: SystemConfiguration): ConfigurationDto {
       row.textoAutorizacionCaja?.trim() || DEFAULT_AUTHORIZATION_TEXT,
     textoTerminosCondiciones:
       row.textoTerminosCondiciones?.trim() || DEFAULT_TERMS_TEXT,
+    comiteIntegrantes: normalizeCommitteeMembers(row.comiteIntegrantes),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -136,6 +152,7 @@ class ConfigurationService {
       planillaLuzObligatoria: DEFAULT_PLANILLA_LUZ_OBLIGATORIA,
       textoAutorizacionCaja: DEFAULT_AUTHORIZATION_TEXT,
       textoTerminosCondiciones: DEFAULT_TERMS_TEXT,
+      comiteIntegrantes: [],
     })
 
     try {
@@ -217,6 +234,9 @@ class ConfigurationService {
       }
       if (input.textoTerminosCondiciones !== undefined) {
         current.textoTerminosCondiciones = input.textoTerminosCondiciones
+      }
+      if (input.comiteIntegrantes !== undefined) {
+        current.comiteIntegrantes = normalizeCommitteeMembers(input.comiteIntegrantes)
       }
 
       await manager.save(current)

@@ -36,6 +36,7 @@ import {
   submitOfficialCreditRequestSchema,
   updateApplicationSchema,
   updatePolicySchema,
+  uploadSignedDocumentSchema,
   type AccrualSimulationInput,
   type CommitteeDecisionInput,
   type CommitteeReviewInput,
@@ -62,6 +63,7 @@ import {
   type SubmitOfficialCreditRequestInput,
   type UpdateApplicationInput,
   type UpdatePolicyInput,
+  type UploadSignedDocumentInput,
 } from './credit.schema'
 import { creditService } from './credit.service'
 import {
@@ -257,6 +259,42 @@ export const creditController = {
     )
 
     res.status(200).json({ data, traceId: req.traceId })
+  }),
+
+  uploadSignedDocument: asyncHandler(async (req, res) => {
+    const input = parseCreditInput(
+      uploadSignedDocumentSchema,
+      req.body,
+    ) as UploadSignedDocumentInput
+    const data = await creditService.uploadSignedDocument(
+      associationIdFrom(req),
+      idFrom(req, 'applicationId'),
+      input,
+      auditContextFrom(req),
+    )
+
+    res.status(200).json({ data, traceId: req.traceId })
+  }),
+
+  downloadSignedDocument: asyncHandler(async (req, res) => {
+    const file = await creditService.getSignedDocumentFile(
+      associationIdFrom(req),
+      idFrom(req, 'applicationId'),
+    )
+    const inline =
+      req.query.inline === '1' ||
+      req.query.inline === 'true' ||
+      req.query.disposition === 'inline'
+
+    res.setHeader('Content-Type', file.contentType)
+    res.setHeader('Content-Length', String(file.buffer.length))
+    res.setHeader(
+      'Content-Disposition',
+      `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+    )
+    res.setHeader('Cache-Control', 'private, no-store')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.status(200).send(file.buffer)
   }),
 
   listApplications: asyncHandler(async (req, res) => {
@@ -626,6 +664,7 @@ export const creditSchemas = {
   committeeReviewSchema,
   managementReviewSchema,
   registerApplicationDocumentSchema,
+  uploadSignedDocumentSchema,
   createExtensionRequestSchema,
   reviewExtensionRequestSchema,
   listExtensionRequestsQuerySchema,

@@ -32,6 +32,7 @@ import {
   submitOfficialCreditRequestSchema,
   updateApplicationSchema,
   updatePolicySchema,
+  uploadSignedDocumentSchema,
 } from './credit.schema'
 import { creditService } from './credit.service'
 
@@ -381,6 +382,85 @@ creditRouter.post(
   requirePermission('loans.presidency_approve'),
   validateBody(managementReviewSchema),
   creditController.managementReview,
+)
+
+/**
+ * @openapi
+ * /api/v1/credit/applications/{applicationId}/signed-document:
+ *   post:
+ *     tags: [Credit]
+ *     summary: Sube el documento firmado por Comité, Garante y Responsable
+ *     description: |
+ *       Adjunta el PDF o imagen firmada a la solicitud. Si está en
+ *       `pendiente_firma`, la envía a `en_revision_gerencia`; en
+ *       `en_revision_gerencia` permite reemplazar el archivo. Guarda archivo,
+ *       fecha y usuario en `credit.application_documents`.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: applicationId, required: true, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: Documento firmado registrado }
+ *       409: { description: Estado no permite subir documento firmado }
+ *       422: { description: Archivo inválido }
+ *   get:
+ *     tags: [Credit]
+ *     summary: Descarga o vista previa del documento firmado
+ *     description: Devuelve el último documento firmado para revisión de Gerencia.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: applicationId, required: true, schema: { type: string, format: uuid } }
+ *       - { in: query, name: inline, schema: { type: string, enum: ['1', 'true'] } }
+ *     responses:
+ *       200: { description: Archivo PDF o imagen }
+ *       404: { description: Sin documento firmado }
+ */
+creditRouter.post(
+  '/applications/:applicationId/signed-document',
+  authenticateJwt,
+  requireAnyPermission(
+    'loans.committee_approve',
+    'loans.presidency_approve',
+    'loans.disburse',
+    'loans.window',
+    'loans.apply',
+    'loans.read',
+  ),
+  requireSelfOrPermission(
+    [
+      'loans.committee_approve',
+      'loans.presidency_approve',
+      'loans.disburse',
+      'loans.window',
+      'loans.read',
+    ],
+    { owner: applicationOwner },
+  ),
+  validateBody(uploadSignedDocumentSchema),
+  creditController.uploadSignedDocument,
+)
+
+creditRouter.get(
+  '/applications/:applicationId/signed-document',
+  authenticateJwt,
+  requireAnyPermission(
+    'loans.committee_approve',
+    'loans.presidency_approve',
+    'loans.disburse',
+    'loans.window',
+    'loans.apply',
+    'loans.read',
+  ),
+  requireSelfOrPermission(
+    [
+      'loans.committee_approve',
+      'loans.presidency_approve',
+      'loans.disburse',
+      'loans.window',
+      'loans.read',
+    ],
+    { owner: applicationOwner },
+  ),
+  creditController.downloadSignedDocument,
 )
 
 /**

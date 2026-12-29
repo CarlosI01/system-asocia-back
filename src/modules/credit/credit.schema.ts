@@ -422,6 +422,20 @@ export const registerApplicationDocumentSchema = z
     }
   })
 
+/**
+ * Subida del PDF o imagen firmada por el Comité de Crédito, el Garante y el
+ * Responsable (Socio). Al subirla, la solicitud pasa de `pendiente_firma` a
+ * `en_revision_gerencia`.
+ */
+export const uploadSignedDocumentSchema = z
+  .object({
+    fileName: z.string().trim().min(3).max(255),
+    contentType: z.enum(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
+    contentBase64: z.string().trim().min(16).max(8_000_000),
+    notes: z.string().trim().max(1000).optional(),
+  })
+  .strict()
+
 export const committeeDecisionSchema = z
   .object({
     decision: z.enum(['approve', 'reject']),
@@ -541,6 +555,7 @@ export type DisburseInput = z.infer<typeof disburseSchema>
 export type LoanPaymentInput = z.infer<typeof loanPaymentSchema>
 export type AccrualSimulationInput = z.infer<typeof accrualSimulationSchema>
 export type RegisterApplicationDocumentInput = z.infer<typeof registerApplicationDocumentSchema>
+export type UploadSignedDocumentInput = z.infer<typeof uploadSignedDocumentSchema>
 export type CommitteeDecisionInput = z.infer<typeof committeeDecisionSchema>
 export type PresidencyDecisionInput = z.infer<typeof presidencyDecisionSchema>
 export type ReceiveWindowApplicationInput = z.infer<typeof receiveWindowApplicationSchema>
