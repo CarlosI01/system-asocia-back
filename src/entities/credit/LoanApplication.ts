@@ -9,6 +9,7 @@ import {
   VersionColumn,
 } from 'typeorm'
 import { Member } from '../core/Member'
+import type { CreditAuthorities } from '../core/SystemConfiguration'
 import { CreditPolicyVersion } from '../credit/CreditPolicyVersion'
 import { CreditApplicationStatus } from '../enums'
 
@@ -61,6 +62,46 @@ export class LoanApplication {
 
   @Column({ name: 'private_observations', type: 'text', nullable: true })
   privateObservations!: string | null
+
+  /** Datos congelados de la sesión de Comité que aprobó el crédito. */
+  @Column({ name: 'acta_numero', type: 'varchar', length: 60, nullable: true })
+  actaNumero!: string | null
+
+  @Column({ name: 'acta_ciudad', type: 'varchar', length: 120, nullable: true })
+  actaCiudad!: string | null
+
+  @Column({ name: 'acta_fecha_reunion', type: 'date', nullable: true })
+  actaFechaReunion!: string | null
+
+  @Column({ name: 'acta_hora_inicio', type: 'varchar', length: 20, nullable: true })
+  actaHoraInicio!: string | null
+
+  @Column({ name: 'acta_hora_fin', type: 'varchar', length: 20, nullable: true })
+  actaHoraFin!: string | null
+
+  @Column({
+    name: 'credito_gastos_administrativos',
+    type: 'numeric',
+    precision: 18,
+    scale: 2,
+    nullable: true,
+  })
+  creditoGastosAdministrativos!: string | null
+
+  @Column({
+    name: 'credito_desgravamen',
+    type: 'numeric',
+    precision: 18,
+    scale: 2,
+    nullable: true,
+  })
+  creditoDesgravamen!: string | null
+
+  @Column({ name: 'descripcion_prenda', type: 'text', nullable: true })
+  descripcionPrenda!: string | null
+
+  @Column({ name: 'credito_autoridades', type: 'jsonb', nullable: true })
+  creditoAutoridades!: CreditAuthorities | null
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date

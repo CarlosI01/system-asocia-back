@@ -16,6 +16,50 @@ export type CommitteeMember = {
   cargo: string
 }
 
+/** Autoridades del crédito usadas en Resolución, Pagaré y Acta del Comité. */
+export type CreditAuthorities = {
+  presidentaNombre: string
+  presidentaCedula: string
+  secretariaNombre: string
+  secretariaCedula: string
+  vocalNombre: string
+  vocalCedula: string
+  gerenteNombre: string
+  gerenteCedula: string
+}
+
+export function emptyCreditAuthorities(): CreditAuthorities {
+  return {
+    presidentaNombre: '',
+    presidentaCedula: '',
+    secretariaNombre: '',
+    secretariaCedula: '',
+    vocalNombre: '',
+    vocalCedula: '',
+    gerenteNombre: '',
+    gerenteCedula: '',
+  }
+}
+
+export function normalizeCreditAuthorities(value: unknown): CreditAuthorities {
+  const source =
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {}
+  const text = (key: keyof CreditAuthorities) =>
+    typeof source[key] === 'string' ? String(source[key]).trim() : ''
+  return {
+    presidentaNombre: text('presidentaNombre'),
+    presidentaCedula: text('presidentaCedula'),
+    secretariaNombre: text('secretariaNombre'),
+    secretariaCedula: text('secretariaCedula'),
+    vocalNombre: text('vocalNombre'),
+    vocalCedula: text('vocalCedula'),
+    gerenteNombre: text('gerenteNombre'),
+    gerenteCedula: text('gerenteCedula'),
+  }
+}
+
 /**
  * Configuración operativa de la asociación.
  *
@@ -137,6 +181,31 @@ export class SystemConfiguration {
     default: () => "'[]'::jsonb",
   })
   comiteIntegrantes!: CommitteeMember[]
+
+  @Column({
+    name: 'credito_gastos_administrativos',
+    type: 'numeric',
+    precision: 18,
+    scale: 2,
+    default: 0,
+  })
+  creditoGastosAdministrativos!: string
+
+  @Column({
+    name: 'credito_desgravamen',
+    type: 'numeric',
+    precision: 18,
+    scale: 2,
+    default: 0,
+  })
+  creditoDesgravamen!: string
+
+  @Column({
+    name: 'credito_autoridades',
+    type: 'jsonb',
+    default: () => "'{}'::jsonb",
+  })
+  creditoAutoridades!: CreditAuthorities
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date

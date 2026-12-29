@@ -34,6 +34,19 @@ export const committeeMemberSchema = z
   })
   .strict()
 
+export const creditAuthoritiesSchema = z
+  .object({
+    presidentaNombre: z.string().trim().max(160),
+    presidentaCedula: z.string().trim().max(40),
+    secretariaNombre: z.string().trim().max(160),
+    secretariaCedula: z.string().trim().max(40),
+    vocalNombre: z.string().trim().max(160),
+    vocalCedula: z.string().trim().max(40),
+    gerenteNombre: z.string().trim().max(160),
+    gerenteCedula: z.string().trim().max(40),
+  })
+  .strict()
+
 export const creditInterestRateSchema = z
   .union([
     z.number().finite(),
@@ -94,6 +107,9 @@ export const updateConfigurationSchema = z
       .array(committeeMemberSchema)
       .max(4, 'El Comité de Crédito admite hasta 4 integrantes en el PDF oficial.')
       .optional(),
+    creditoGastosAdministrativos: nonNegativeAmountSchema.optional(),
+    creditoDesgravamen: nonNegativeAmountSchema.optional(),
+    creditoAutoridades: creditAuthoritiesSchema.optional(),
     reason: z.string().trim().max(500).optional(),
   })
   .strict()
@@ -114,7 +130,10 @@ export const updateConfigurationSchema = z
       value.planillaLuzObligatoria !== undefined ||
       value.textoAutorizacionCaja !== undefined ||
       value.textoTerminosCondiciones !== undefined ||
-      value.comiteIntegrantes !== undefined,
+      value.comiteIntegrantes !== undefined ||
+      value.creditoGastosAdministrativos !== undefined ||
+      value.creditoDesgravamen !== undefined ||
+      value.creditoAutoridades !== undefined,
     'Debe enviar al menos un campo de configuración.',
   )
 

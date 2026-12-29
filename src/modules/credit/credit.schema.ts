@@ -47,6 +47,37 @@ export const nonNegativeMoneySchema = rawMoneySchema
   .transform((value) => (typeof value === 'number' ? value.toFixed(2) : Number(value).toFixed(2)))
   .refine((value) => moneyToCents(value) >= 0, 'El monto no puede ser negativo.')
 
+const base64DocumentSchema = z
+  .object({
+    fileName: z.string().trim().min(3).max(255),
+    contentType: z.enum([
+      'application/pdf',
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+    ]),
+    contentBase64: z.string().trim().min(16).max(4_500_000),
+  })
+  .strict()
+
+export const CREDIT_SIGNED_DOCUMENT_TYPES = [
+  'resolucion_firmada',
+  'pagare_firmado',
+  'acta_firmada',
+] as const
+export type CreditSignedDocumentType = (typeof CREDIT_SIGNED_DOCUMENT_TYPES)[number]
+
+export const CREDIT_SIGNED_DOCUMENT_LABELS: Record<CreditSignedDocumentType, string> = {
+  resolucion_firmada: 'Resolución firmada',
+  pagare_firmado: 'Pagaré firmado',
+  acta_firmada: 'Acta firmada',
+}
+
+const timeSchema = z
+  .string()
+  .trim()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Usa el formato HH:MM (24 horas).')
+
 const rateSchema = z
   .union([
     z.number().finite(),
@@ -342,6 +373,11 @@ export const submitOfficialCreditRequestSchema = z
     modalidadPago: z.enum(PAYMENT_MODALITIES),
     purpose: z.string().trim().min(3).max(1000),
     observations: z.string().trim().max(2000).optional(),
+    /** Renovación obligatoria: archivos nuevos ligados a esta solicitud. */
+    cedula: base64DocumentSchema,
+    planillaLuz: base64DocumentSchema,
+    solicitudCredito: base64DocumentSchema.optional(),
+    descripcionPrenda: z.string().trim().max(1000).optional(),
   })
   .strict()
 
@@ -350,14 +386,64 @@ export const committeeReviewSchema = z
     decision: z.enum(['approve', 'reject']),
     observation: z.string().trim().max(2000).optional().or(z.literal('')),
     amountApproved: moneyAmountSchema.optional(),
+    numeroActa: z.string().trim().max(60).optional(),
+    ciudad: z.string().trim().max(120).optional(),
+    fechaReunion: isoDateSchema.optional(),
+    horaInicio: timeSchema.optional(),
+    horaFin: timeSchema.optional(),
+    gastosAdministrativos: nonNegativeMoneySchema.optional(),
+    desgravamen: nonNegativeMoneySchema.optional(),
+    descripcionPrenda: z.string().trim().max(1000).optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
-    if (value.decision === 'reject' && (value.observation?.trim().length ?? 0) < 3) {
+    if (value.decision === 'reject') {
+      if ((value.observation?.trim().length ?? 0) < 3) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['observation'],
+          message: 'Para rechazar en Comité debes registrar el motivo (mínimo 3 caracteres).',
+        })
+      }
+      return
+    }
+
+    const requiredText: Array<[keyof typeof value, string, number]> = [
+      ['numeroActa', 'Ingresa el número de acta de la sesión.', 1],
+      ['ciudad', 'Ingresa la ciudad de la sesión del Comité.', 2],
+      ['descripcionPrenda', 'Describe la prenda en garantía (o indica "Sin prenda").', 2],
+    ]
+    for (const [field, message, min] of requiredText) {
+      const current = value[field]
+      if (typeof current !== 'string' || current.trim().length < min) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field],
+          message,
+        })
+      }
+    }
+    const requiredFields: Array<[keyof typeof value, string]> = [
+      ['fechaReunion', 'Selecciona la fecha de la reunión del Comité.'],
+      ['horaInicio', 'Ingresa la hora de inicio de la sesión (HH:MM).'],
+      ['horaFin', 'Ingresa la hora de fin de la sesión (HH:MM).'],
+      ['gastosAdministrativos', 'Ingresa los gastos administrativos (puede ser 0.00).'],
+      ['desgravamen', 'Ingresa el desgravamen (puede ser 0.00).'],
+    ]
+    for (const [field, message] of requiredFields) {
+      if (value[field] === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field],
+          message,
+        })
+      }
+    }
+    if (value.horaInicio && value.horaFin && value.horaFin < value.horaInicio) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['observation'],
-        message: 'Para rechazar en Comité debes registrar el motivo (mínimo 3 caracteres).',
+        path: ['horaFin'],
+        message: 'La hora de fin no puede ser anterior a la hora de inicio.',
       })
     }
   })
@@ -378,19 +464,6 @@ export const managementReviewSchema = z
       })
     }
   })
-
-const base64DocumentSchema = z
-  .object({
-    fileName: z.string().trim().min(3).max(255),
-    contentType: z.enum([
-      'application/pdf',
-      'image/jpeg',
-      'image/png',
-      'image/webp',
-    ]),
-    contentBase64: z.string().trim().min(16).max(1_500_000),
-  })
-  .strict()
 
 export const registerApplicationDocumentSchema = z
   .object({
@@ -429,6 +502,7 @@ export const registerApplicationDocumentSchema = z
  */
 export const uploadSignedDocumentSchema = z
   .object({
+    documentType: z.enum(CREDIT_SIGNED_DOCUMENT_TYPES).default('resolucion_firmada'),
     fileName: z.string().trim().min(3).max(255),
     contentType: z.enum(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
     contentBase64: z.string().trim().min(16).max(8_000_000),

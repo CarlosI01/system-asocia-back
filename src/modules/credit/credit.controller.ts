@@ -277,9 +277,14 @@ export const creditController = {
   }),
 
   downloadSignedDocument: asyncHandler(async (req, res) => {
+    const requestedType =
+      typeof req.query.type === 'string' && req.query.type.trim()
+        ? req.query.type.trim()
+        : null
     const file = await creditService.getSignedDocumentFile(
       associationIdFrom(req),
       idFrom(req, 'applicationId'),
+      requestedType,
     )
     const inline =
       req.query.inline === '1' ||

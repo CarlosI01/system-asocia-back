@@ -5,7 +5,11 @@ import {
   ContributionPlan,
   SystemConfiguration,
 } from '../../entities'
-import type { CommitteeMember } from '../../entities/core/SystemConfiguration'
+import {
+  normalizeCreditAuthorities,
+  type CommitteeMember,
+  type CreditAuthorities,
+} from '../../entities/core/SystemConfiguration'
 import { AppError } from '../../utils/AppError'
 import { auditService } from '../audit/audit.service'
 import type { AuditContext } from '../audit/audit.context'
@@ -45,6 +49,9 @@ export type ConfigurationDto = {
   textoAutorizacionCaja: string
   textoTerminosCondiciones: string
   comiteIntegrantes: CommitteeMember[]
+  creditoGastosAdministrativos: string
+  creditoDesgravamen: string
+  creditoAutoridades: CreditAuthorities
   createdAt: string
   updatedAt: string
 }
@@ -103,6 +110,11 @@ function toDto(row: SystemConfiguration): ConfigurationDto {
     textoTerminosCondiciones:
       row.textoTerminosCondiciones?.trim() || DEFAULT_TERMS_TEXT,
     comiteIntegrantes: normalizeCommitteeMembers(row.comiteIntegrantes),
+    creditoGastosAdministrativos: Number(
+      row.creditoGastosAdministrativos ?? '0',
+    ).toFixed(2),
+    creditoDesgravamen: Number(row.creditoDesgravamen ?? '0').toFixed(2),
+    creditoAutoridades: normalizeCreditAuthorities(row.creditoAutoridades),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -153,6 +165,9 @@ class ConfigurationService {
       textoAutorizacionCaja: DEFAULT_AUTHORIZATION_TEXT,
       textoTerminosCondiciones: DEFAULT_TERMS_TEXT,
       comiteIntegrantes: [],
+      creditoGastosAdministrativos: '0.00',
+      creditoDesgravamen: '0.00',
+      creditoAutoridades: normalizeCreditAuthorities(null),
     })
 
     try {
@@ -237,6 +252,15 @@ class ConfigurationService {
       }
       if (input.comiteIntegrantes !== undefined) {
         current.comiteIntegrantes = normalizeCommitteeMembers(input.comiteIntegrantes)
+      }
+      if (input.creditoGastosAdministrativos !== undefined) {
+        current.creditoGastosAdministrativos = input.creditoGastosAdministrativos
+      }
+      if (input.creditoDesgravamen !== undefined) {
+        current.creditoDesgravamen = input.creditoDesgravamen
+      }
+      if (input.creditoAutoridades !== undefined) {
+        current.creditoAutoridades = normalizeCreditAuthorities(input.creditoAutoridades)
       }
 
       await manager.save(current)

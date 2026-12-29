@@ -30,6 +30,7 @@ import {
   CreditLoanStatus,
   FinancePaymentStatus,
 } from '../../entities/enums'
+import { normalizeCreditAuthorities } from '../../entities/core/SystemConfiguration'
 import { AppError } from '../../utils/AppError'
 import { decryptPii, hmacHex } from '../../utils/crypto'
 import { auditService } from '../audit/audit.service'
@@ -69,6 +70,8 @@ import {
 import {
   CREDIT_CHECKLIST_LABELS,
   CREDIT_CHECKLIST_TYPES,
+  CREDIT_SIGNED_DOCUMENT_LABELS,
+  CREDIT_SIGNED_DOCUMENT_TYPES,
   type AccrualSimulationInput,
   type CommitteeDecisionInput,
   type CommitteeReviewInput,
@@ -258,6 +261,15 @@ type ApplicationRow = {
   eligible_maximum_snapshot: string | null
   public_observations: string | null
   private_observations: string | null
+  acta_numero: string | null
+  acta_ciudad: string | null
+  acta_fecha_reunion: string | null
+  acta_hora_inicio: string | null
+  acta_hora_fin: string | null
+  credito_gastos_administrativos: string | null
+  credito_desgravamen: string | null
+  descripcion_prenda: string | null
+  credito_autoridades: unknown
   created_at: Date | string
   submitted_at: Date | string | null
   updated_at: Date | string
@@ -1621,9 +1633,10 @@ class CreditService {
         ),
       ])
 
-    const [viabilityMember, tasaInteresVigente] = await Promise.all([
+    const [viabilityMember, tasaInteresVigente, memberIdentityNumber] = await Promise.all([
       this.loadMember(AppDataSource.manager, associationId, row.member_id),
       this.getConfiguredInterestRate(AppDataSource.manager, associationId),
+      this.loadMemberIdentityNumber(AppDataSource.manager, row.member_id),
     ])
     const viability = await this.computeMemberViability(
       AppDataSource.manager,
@@ -1644,11 +1657,41 @@ class CreditService {
       fileName: item.file_name,
       contentType: item.content_type,
     }))
+    const signedDocuments = {
+      resolucion_firmada: null,
+      pagare_firmado: null,
+      acta_firmada: null,
+    } as Record<(typeof CREDIT_SIGNED_DOCUMENT_TYPES)[number], (typeof mappedDocuments)[number] | null>
+    for (const document of mappedDocuments) {
+      if (
+        document.fileId &&
+        (CREDIT_SIGNED_DOCUMENT_TYPES as readonly string[]).includes(document.documentType)
+      ) {
+        signedDocuments[
+          document.documentType as (typeof CREDIT_SIGNED_DOCUMENT_TYPES)[number]
+        ] = document
+      }
+    }
+    const signedDocumentTypes: readonly string[] = [
+      ...CREDIT_SIGNED_DOCUMENT_TYPES,
+      SIGNED_DOCUMENT_TYPE,
+    ]
     const signedDocument =
       [...mappedDocuments]
         .reverse()
-        .find((document) => document.documentType === SIGNED_DOCUMENT_TYPE && document.fileId) ??
-      null
+        .find(
+          (document) =>
+            document.fileId && signedDocumentTypes.includes(document.documentType),
+        ) ?? null
+    const hasLegacySignedDocument = mappedDocuments.some(
+      (document) => document.fileId && document.documentType === SIGNED_DOCUMENT_TYPE,
+    )
+    const hasAnyNewSignedDocument = CREDIT_SIGNED_DOCUMENT_TYPES.some((type) =>
+      Boolean(signedDocuments[type]),
+    )
+    const signedDocumentsComplete =
+      CREDIT_SIGNED_DOCUMENT_TYPES.every((type) => Boolean(signedDocuments[type])) ||
+      (hasLegacySignedDocument && !hasAnyNewSignedDocument)
 
     const latestByType = new Map<string, (typeof mappedDocuments)[number]>()
     for (const document of mappedDocuments) {
@@ -1662,6 +1705,39 @@ class CreditService {
       complete: latestByType.has(type),
       document: latestByType.get(type) ?? null,
     }))
+
+    const committeeSession = row.acta_numero
+      ? (() => {
+          const montoAprobado = money(row.recommended_amount ?? row.amount_requested)
+          const gastosAdministrativos = money(row.credito_gastos_administrativos ?? '0')
+          const desgravamen = money(row.credito_desgravamen ?? '0')
+          const totalLiquidar = centsToMoney(
+            Math.max(
+              moneyToCents(montoAprobado) -
+                moneyToCents(gastosAdministrativos) -
+                moneyToCents(desgravamen),
+              0,
+            ),
+          )
+          return {
+            numeroActa: row.acta_numero,
+            ciudad: row.acta_ciudad ?? '',
+            fechaReunion: row.acta_fecha_reunion ? dateOnly(row.acta_fecha_reunion) : null,
+            horaInicio: row.acta_hora_inicio ?? '',
+            horaFin: row.acta_hora_fin ?? '',
+            gastosAdministrativos,
+            desgravamen,
+            descripcionPrenda: row.descripcion_prenda ?? '',
+            autoridades: normalizeCreditAuthorities(row.credito_autoridades),
+            tasaInteresAplicada: loans[0]
+              ? creditRate(loans[0].tasa_interes_aplicada)
+              : null,
+            montoAprobado,
+            totalLiquidar,
+            loanNumber: loans[0]?.loan_number ?? null,
+          }
+        })()
+      : null
 
     return {
       ...this.applicationListItem(row),
@@ -1686,6 +1762,8 @@ class CreditService {
         recommendedAt: isoDateTime(item.recommended_at),
       })),
       memberPhone: memberPhone ?? null,
+      memberIdentityNumber: memberIdentityNumber ?? null,
+      descripcionPrenda: row.descripcion_prenda ?? '',
       decisions: decisions.map((item) => ({
         id: item.id,
         decision: item.decision,
@@ -1738,6 +1816,9 @@ class CreditService {
       signedDocumentUrl: signedDocument
         ? `/credit/applications/${applicationId}/signed-document`
         : null,
+      signedDocuments,
+      signedDocumentsComplete,
+      committeeSession,
       checklist,
       checklistComplete: checklist.every((item) => item.complete),
       viability,
@@ -1912,30 +1993,44 @@ class CreditService {
         file: storedFile,
       })
 
+      const documentType = input.documentType
+
       await manager.query(
         `UPDATE credit.application_documents
             SET review_status = 'superseded'
           WHERE application_id = $1
             AND document_type = $2
             AND review_status <> 'superseded'`,
-        [applicationId, SIGNED_DOCUMENT_TYPE],
+        [applicationId, documentType],
       )
 
+      const documentLabel = CREDIT_SIGNED_DOCUMENT_LABELS[documentType]
       const document = await manager.save(
         manager.create(ApplicationDocument, {
           applicationId: row.id,
           fileId,
-          documentType: SIGNED_DOCUMENT_TYPE,
+          documentType,
           reviewStatus: 'registered',
           reviewedBy: null,
           reviewedAt: null,
           reference: null,
-          notes:
-            input.notes?.trim() ||
-            'Documento firmado por el Comité de Crédito, el Garante y el Responsable (Socio).',
+          notes: input.notes?.trim() || `${documentLabel} firmada por el Comité de Crédito.`,
           registeredBy: context.actorUserId,
           registeredAt: new Date(),
         }),
+      )
+
+      const signedRows = await manager.query<Array<{ document_type: string }>>(
+        `SELECT DISTINCT document_type
+           FROM credit.application_documents
+          WHERE application_id = $1
+            AND document_type = ANY($2::varchar[])
+            AND file_id IS NOT NULL`,
+        [applicationId, [...CREDIT_SIGNED_DOCUMENT_TYPES]],
+      )
+      const presentSigned = new Set(signedRows.map((item) => item.document_type))
+      const signedDocumentsComplete = CREDIT_SIGNED_DOCUMENT_TYPES.every((type) =>
+        presentSigned.has(type),
       )
 
       const application = await manager.findOne(LoanApplication, {
@@ -1948,7 +2043,7 @@ class CreditService {
 
       const previous = application.status
       const nextStatus =
-        previous === CreditApplicationStatus.PENDIENTE_FIRMA
+        previous === CreditApplicationStatus.PENDIENTE_FIRMA && signedDocumentsComplete
           ? CreditApplicationStatus.EN_REVISION_GERENCIA
           : previous
       if (nextStatus !== previous) {
@@ -1956,31 +2051,37 @@ class CreditService {
         await manager.save(application)
       }
 
+      const transitioned = nextStatus !== previous
       await this.recordStatusEvent(manager, {
         applicationId: application.id,
         fromStatus: previous,
         toStatus: nextStatus,
-        action:
-          previous === CreditApplicationStatus.PENDIENTE_FIRMA
+        action: transitioned
+          ? 'signed_documents_complete'
+          : previous === CreditApplicationStatus.PENDIENTE_FIRMA
             ? 'signed_document_uploaded'
             : 'signed_document_replaced',
         actorUserId: context.actorUserId!,
         actorRole: actorRoleFromContext(context),
-        publicNote:
-          previous === CreditApplicationStatus.PENDIENTE_FIRMA
-            ? `Documento firmado (${storedFile.fileName}) subido. Solicitud enviada a Gerencia para su dictamen.`
-            : `Documento firmado (${storedFile.fileName}) reemplazado en revisión de Gerencia.`,
+        publicNote: transitioned
+          ? `${documentLabel} (${storedFile.fileName}) subida. Los 3 documentos firmados (Resolución, Pagaré y Acta) están completos; la solicitud pasa a Gerencia para su dictamen.`
+          : previous === CreditApplicationStatus.PENDIENTE_FIRMA
+            ? `${documentLabel} (${storedFile.fileName}) subida. Faltan documentos firmados para enviar a Gerencia.`
+            : `${documentLabel} (${storedFile.fileName}) reemplazada en revisión de Gerencia.`,
       })
 
       return {
         applicationId: application.id,
         documentId: document.id,
+        documentType,
         fileId,
         fileName: storedFile.fileName,
         memberId: row.member_id,
         applicationCode: application.applicationCode,
         previousStatus: previous,
         status: nextStatus,
+        signedDocumentsComplete,
+        transitioned,
       }
     })
 
@@ -1997,25 +2098,24 @@ class CreditService {
         applicationCode: result.applicationCode,
         fileId: result.fileId,
         fileName: result.fileName,
+        documentType: result.documentType,
+        signedDocumentsComplete: result.signedDocumentsComplete,
         previousStatus: result.previousStatus,
         status: result.status,
         actorRole: actorRoleFromContext(context),
       },
-      reason: 'Subida del documento firmado por Comité de Crédito, Garante y Responsable.',
+      reason: `Subida de documento firmado (${CREDIT_SIGNED_DOCUMENT_LABELS[result.documentType]}).`,
       requestId: context.requestId,
       ipAddress: context.ipAddress,
       userAgent: context.userAgent,
     })
 
-    if (
-      result.previousStatus === CreditApplicationStatus.PENDIENTE_FIRMA &&
-      result.status === CreditApplicationStatus.EN_REVISION_GERENCIA
-    ) {
+    if (result.transitioned) {
       await notificationsService.createForMember({
         memberId: result.memberId,
         kind: 'credit',
         title: 'Solicitud de crédito enviada a Gerencia',
-        message: `La solicitud ${result.applicationCode} ya cuenta con el documento firmado y fue enviada a Gerencia para su dictamen.`,
+        message: `La solicitud ${result.applicationCode} ya cuenta con Resolución, Pagaré y Acta firmados, y fue enviada a Gerencia para su dictamen.`,
         relatedEntityType: 'loan_application',
         relatedEntityId: result.applicationId,
       })
@@ -2024,8 +2124,22 @@ class CreditService {
     return this.getApplication(associationId, applicationId)
   }
 
-  /** Descarga el último documento firmado adjunto a la solicitud. */
-  async getSignedDocumentFile(associationId: string, applicationId: string) {
+  /**
+   * Descarga el último documento firmado adjunto a la solicitud. Si se indica
+   * `documentType`, devuelve ese documento específico (Resolución, Pagaré o
+   * Acta); sin tipo devuelve el más reciente de cualquier tipo firmado.
+   */
+  async getSignedDocumentFile(
+    associationId: string,
+    applicationId: string,
+    documentType: string | null = null,
+  ) {
+    const allowedTypes: readonly string[] = [
+      ...CREDIT_SIGNED_DOCUMENT_TYPES,
+      SIGNED_DOCUMENT_TYPE,
+    ]
+    const typeFilter =
+      documentType && allowedTypes.includes(documentType) ? documentType : null
     const rows = await AppDataSource.query<
       Array<{
         object_key: string
@@ -2045,11 +2159,15 @@ class CreditService {
            ON member.id = application.member_id
         WHERE document.application_id = $1
           AND member.association_id = $2
-          AND document.document_type = $3
+          AND document.document_type = ANY($3::varchar[])
           AND document.file_id IS NOT NULL
         ORDER BY document.registered_at DESC, document.id DESC
         LIMIT 1`,
-      [applicationId, associationId, SIGNED_DOCUMENT_TYPE],
+      [
+        applicationId,
+        associationId,
+        typeFilter ? [typeFilter] : [...allowedTypes],
+      ],
     )
     const row = rows[0]
     if (!row) {
@@ -2085,6 +2203,72 @@ class CreditService {
   // -----------------------------------------------------------------------
   // Flujo administrativo: Ventanilla → Comité/Mesa → Gerencia/Desembolso
   // -----------------------------------------------------------------------
+
+  private async loadMemberIdentityNumber(
+    manager: EntityManager,
+    memberId: string,
+  ): Promise<string | null> {
+    const rows = await manager.query<Array<{ identity_ciphertext: Buffer | null }>>(
+      `SELECT person.identity_ciphertext
+         FROM core.members member
+         INNER JOIN core.persons person ON person.id = member.person_id
+        WHERE member.id = $1`,
+      [memberId],
+    )
+    const cipher = rows[0]?.identity_ciphertext
+    if (!cipher) return null
+    try {
+      return decryptPii(Buffer.isBuffer(cipher) ? cipher : Buffer.from(cipher))
+    } catch {
+      return null
+    }
+  }
+
+  private async saveApplicationFileDocument(
+    manager: EntityManager,
+    input: {
+      associationId: string
+      applicationId: string
+      memberId: string
+      uploadedBy: string
+      documentType: string
+      document: UploadedDocumentPayload
+      notes: string
+    },
+  ): Promise<string> {
+    const stored = decodeUploadedDocument(
+      input.document,
+      `${input.associationId}/applications/${input.applicationId}`,
+    )
+    if (!stored) {
+      throw new AppError(
+        422,
+        'DOCUMENT_REQUIRED',
+        `El documento obligatorio ${input.documentType} no adjunta un archivo válido.`,
+      )
+    }
+    const fileId = await persistUploadedFile(manager, {
+      associationId: input.associationId,
+      memberId: input.memberId,
+      uploadedBy: input.uploadedBy,
+      file: stored,
+    })
+    const document = await manager.save(
+      manager.create(ApplicationDocument, {
+        applicationId: input.applicationId,
+        fileId,
+        documentType: input.documentType,
+        reviewStatus: 'registered',
+        reviewedBy: null,
+        reviewedAt: null,
+        reference: null,
+        notes: input.notes,
+        registeredBy: input.uploadedBy,
+        registeredAt: new Date(),
+      }),
+    )
+    return document.id
+  }
 
   private async loadMemberPhone(
     manager: EntityManager,
@@ -2251,10 +2435,10 @@ class CreditService {
          LEFT JOIN auth.users registrar ON registrar.id = document.registered_by
          LEFT JOIN core.persons person ON person.id = registrar.person_id
         WHERE document.application_id = ANY($1::uuid[])
-          AND document.document_type = $2
+          AND document.document_type = ANY($2::varchar[])
           AND document.file_id IS NOT NULL
         ORDER BY document.application_id, document.registered_at DESC, document.id DESC`,
-      [applicationIds, SIGNED_DOCUMENT_TYPE],
+      [applicationIds, [...CREDIT_SIGNED_DOCUMENT_TYPES, SIGNED_DOCUMENT_TYPE]],
     )
 
     for (const row of rows) {
@@ -2354,9 +2538,43 @@ class CreditService {
           eligibleMaximumSnapshot: null,
           publicObservations: input.observations?.trim() || null,
           privateObservations: null,
+          descripcionPrenda: input.descripcionPrenda?.trim() || null,
           submittedAt: now,
         }),
       )
+
+      // Renovación obligatoria por solicitud: los archivos de cédula y
+      // planilla de luz se guardan como documentos nuevos de ESTA solicitud,
+      // nunca se reutilizan los de solicitudes anteriores.
+      await this.saveApplicationFileDocument(manager, {
+        associationId,
+        applicationId: application.id,
+        memberId: member.id,
+        uploadedBy: context.actorUserId!,
+        documentType: 'cedula',
+        document: input.cedula,
+        notes: 'Copia de cédula renovada y cargada para esta solicitud.',
+      })
+      await this.saveApplicationFileDocument(manager, {
+        associationId,
+        applicationId: application.id,
+        memberId: member.id,
+        uploadedBy: context.actorUserId!,
+        documentType: 'planilla_luz',
+        document: input.planillaLuz,
+        notes: 'Planilla de luz renovada y cargada para esta solicitud.',
+      })
+      if (input.solicitudCredito) {
+        await this.saveApplicationFileDocument(manager, {
+          associationId,
+          applicationId: application.id,
+          memberId: member.id,
+          uploadedBy: context.actorUserId!,
+          documentType: 'solicitud_credito',
+          document: input.solicitudCredito,
+          notes: 'Solicitud de crédito oficial generada al registrar la solicitud.',
+        })
+      }
 
       await manager.save(
         manager.create(EligibilityEvaluation, {
@@ -3113,7 +3331,57 @@ class CreditService {
             'El monto aprobado por el Comité no puede superar el monto solicitado.',
           )
         }
+
+        const numeroActa = input.numeroActa?.trim() ?? ''
+        const ciudad = input.ciudad?.trim() ?? ''
+        const fechaReunion = input.fechaReunion ?? todayIso()
+        const horaInicio = input.horaInicio?.trim() ?? ''
+        const horaFin = input.horaFin?.trim() ?? ''
+        const gastosAdministrativos = money(input.gastosAdministrativos ?? '0')
+        const desgravamen = money(input.desgravamen ?? '0')
+        const descripcionPrenda = input.descripcionPrenda?.trim() ?? ''
+        if (
+          !numeroActa ||
+          !ciudad ||
+          !horaInicio ||
+          !horaFin ||
+          descripcionPrenda.length < 2
+        ) {
+          throw new AppError(
+            422,
+            'COMMITTEE_SESSION_DATA_REQUIRED',
+            'Completa los datos de la sesión del Comité (acta, ciudad, horas y descripción de la prenda) para generar los documentos oficiales.',
+          )
+        }
+        const totalLiquidarCents =
+          moneyToCents(approvedAmount) -
+          moneyToCents(gastosAdministrativos) -
+          moneyToCents(desgravamen)
+        if (totalLiquidarCents < 0) {
+          throw new AppError(
+            422,
+            'TOTAL_LIQUIDAR_INVALID',
+            'Los gastos administrativos y el desgravamen no pueden superar el monto aprobado.',
+          )
+        }
+
+        const creditConfiguration = await configurationService.getOrCreate(
+          manager,
+          associationId,
+        )
+
         application.recommendedAmount = approvedAmount
+        application.actaNumero = numeroActa.slice(0, 60)
+        application.actaCiudad = ciudad.slice(0, 120)
+        application.actaFechaReunion = fechaReunion
+        application.actaHoraInicio = horaInicio
+        application.actaHoraFin = horaFin
+        application.creditoGastosAdministrativos = gastosAdministrativos
+        application.creditoDesgravamen = desgravamen
+        application.descripcionPrenda = descripcionPrenda
+        application.creditoAutoridades = normalizeCreditAuthorities(
+          creditConfiguration.creditoAutoridades,
+        )
         nextStatus = CreditApplicationStatus.PENDIENTE_FIRMA
         reasonText =
           observation ||
@@ -3125,7 +3393,7 @@ class CreditService {
           policy,
           amount: approvedAmount,
           tasaInteresAplicada,
-          startDate: todayIso(),
+          startDate: fechaReunion,
         })
       } else {
         nextStatus = CreditApplicationStatus.RECHAZADO
@@ -3199,6 +3467,18 @@ class CreditService {
         loanNumber: result.loanNumber,
         tasaInteresAplicada: result.tasaInteresAplicada,
         installments: result.installments,
+        committeeSession: input.decision === 'approve'
+          ? {
+              numeroActa: input.numeroActa,
+              ciudad: input.ciudad,
+              fechaReunion: input.fechaReunion,
+              horaInicio: input.horaInicio,
+              horaFin: input.horaFin,
+              gastosAdministrativos: input.gastosAdministrativos,
+              desgravamen: input.desgravamen,
+              descripcionPrenda: input.descripcionPrenda,
+            }
+          : null,
       },
       reason: result.reason,
       requestId: context.requestId,
@@ -3266,20 +3546,26 @@ class CreditService {
       let reasonText: string
 
       if (input.decision === 'approve') {
-        const signedDocumentRows = await manager.query<Array<{ id: string }>>(
-          `SELECT id
+        const signedDocumentRows = await manager.query<Array<{ document_type: string }>>(
+          `SELECT DISTINCT document_type
              FROM credit.application_documents
             WHERE application_id = $1
-              AND document_type = $2
-              AND file_id IS NOT NULL
-            LIMIT 1`,
-          [applicationId, SIGNED_DOCUMENT_TYPE],
+              AND document_type = ANY($2::varchar[])
+              AND file_id IS NOT NULL`,
+          [applicationId, [...CREDIT_SIGNED_DOCUMENT_TYPES, SIGNED_DOCUMENT_TYPE]],
         )
-        if (!signedDocumentRows[0]) {
+        const presentSignedTypes = new Set(
+          signedDocumentRows.map((item) => item.document_type),
+        )
+        const hasAllRequiredSigned = CREDIT_SIGNED_DOCUMENT_TYPES.every((type) =>
+          presentSignedTypes.has(type),
+        )
+        const hasLegacySigned = presentSignedTypes.has(SIGNED_DOCUMENT_TYPE)
+        if (!hasAllRequiredSigned && !hasLegacySigned) {
           throw new AppError(
             409,
             'SIGNED_DOCUMENT_REQUIRED',
-            'Antes de que Gerencia dictamine debe estar subido el documento firmado por el Comité de Crédito, el Garante y el Responsable.',
+            'Antes de que Gerencia dictamine deben estar subidos los documentos firmados: Resolución, Pagaré y Acta.',
           )
         }
 
@@ -5045,9 +5331,14 @@ class CreditService {
         where: { applicationId: application.id },
         lock: { mode: 'pessimistic_write' },
       })
-      // La tasa se congela definitivamente al registrar la entrega real del
-      // capital (desembolso), tomando la tasa mensual vigente configurada.
-      const tasaInteresAplicada = await this.getConfiguredInterestRate(manager, associationId)
+      // La tasa congelada en la aprobación del Comité (y usada en el Pagaré) se
+      // conserva al registrar el desembolso; si no existe, se toma la tasa
+      // mensual vigente configurada y queda congelada desde aquí.
+      const frozenRate = existingLoan?.tasaInteresAplicada?.trim()
+      const tasaInteresAplicada =
+        frozenRate && Number.isFinite(Number(frozenRate))
+          ? creditRate(frozenRate)
+          : await this.getConfiguredInterestRate(manager, associationId)
 
       const eligibility = await this.evaluateEligibilityInManager(manager, associationId, {
         memberId: application.memberId,
