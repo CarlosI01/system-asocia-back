@@ -14,6 +14,8 @@ export type CommitteeMember = {
   nombre: string
   cedula: string
   cargo: string
+  activo?: boolean
+  orden?: number
 }
 
 /** Autoridades del crédito usadas en Resolución, Pagaré y Acta del Comité. */

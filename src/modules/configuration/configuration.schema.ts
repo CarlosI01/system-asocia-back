@@ -31,8 +31,59 @@ export const committeeMemberSchema = z
     nombre: z.string().trim().max(160),
     cedula: z.string().trim().max(40),
     cargo: z.string().trim().max(120),
+    activo: z.boolean().optional(),
+    orden: z.coerce.number().int().min(0).max(999).optional(),
   })
   .strict()
+
+export const createCommitteeMemberSchema = z
+  .object({
+    nombre: z
+      .string()
+      .trim()
+      .min(2, 'El nombre completo es obligatorio.')
+      .max(160, 'Máximo 160 caracteres.'),
+    cedula: z.string().trim().max(40, 'Máximo 40 caracteres.').optional().default(''),
+    cargo: z
+      .string()
+      .trim()
+      .min(2, 'El cargo es obligatorio.')
+      .max(120, 'Máximo 120 caracteres.'),
+    activo: z.boolean().optional().default(true),
+    orden: z.coerce.number().int().min(0).max(999).optional(),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict()
+
+export const updateCommitteeMemberSchema = z
+  .object({
+    nombre: z
+      .string()
+      .trim()
+      .min(2, 'El nombre completo es obligatorio.')
+      .max(160, 'Máximo 160 caracteres.')
+      .optional(),
+    cedula: z.string().trim().max(40, 'Máximo 40 caracteres.').optional(),
+    cargo: z
+      .string()
+      .trim()
+      .min(2, 'El cargo es obligatorio.')
+      .max(120, 'Máximo 120 caracteres.')
+      .optional(),
+    activo: z.boolean().optional(),
+    orden: z.coerce.number().int().min(0).max(999).optional(),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.nombre !== undefined ||
+      value.cedula !== undefined ||
+      value.cargo !== undefined ||
+      value.activo !== undefined ||
+      value.orden !== undefined,
+    'Debe enviar al menos un campo del integrante.',
+  )
 
 export const creditAuthoritiesSchema = z
   .object({
@@ -105,7 +156,7 @@ export const updateConfigurationSchema = z
       .optional(),
     comiteIntegrantes: z
       .array(committeeMemberSchema)
-      .max(4, 'El Comité de Crédito admite hasta 4 integrantes en el PDF oficial.')
+      .max(20, 'El Comité de Crédito admite hasta 20 integrantes.')
       .optional(),
     creditoGastosAdministrativos: nonNegativeAmountSchema.optional(),
     creditoDesgravamen: nonNegativeAmountSchema.optional(),
@@ -145,6 +196,8 @@ export const updateConfigurationSchema = z
   )
 
 export type UpdateConfigurationInput = z.infer<typeof updateConfigurationSchema>
+export type CreateCommitteeMemberInput = z.infer<typeof createCommitteeMemberSchema>
+export type UpdateCommitteeMemberInput = z.infer<typeof updateCommitteeMemberSchema>
 
 export function parseInput<T extends z.ZodTypeAny>(schema: T, input: unknown): z.infer<T> {
   const result = schema.safeParse(input)

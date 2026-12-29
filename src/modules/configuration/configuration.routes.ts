@@ -47,3 +47,27 @@ configurationRouter.patch(
   requireAnyPermission('members.manage', 'savings.collect', 'governance.manage'),
   configurationController.update,
 )
+
+configurationRouter.get(
+  '/committee-members',
+  authenticateJwt,
+  configurationController.listCommitteeMembers,
+)
+configurationRouter.post(
+  '/committee-members',
+  authenticateJwt,
+  requireAnyPermission('members.manage', 'savings.collect', 'governance.manage'),
+  configurationController.createCommitteeMember,
+)
+configurationRouter.patch(
+  '/committee-members/:index',
+  authenticateJwt,
+  requireAnyPermission('members.manage', 'savings.collect', 'governance.manage'),
+  configurationController.updateCommitteeMember,
+)
+configurationRouter.delete(
+  '/committee-members/:index',
+  authenticateJwt,
+  requireAnyPermission('members.manage', 'savings.collect', 'governance.manage'),
+  configurationController.deleteCommitteeMember,
+)

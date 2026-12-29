@@ -13,7 +13,11 @@ import {
 import { AppError } from '../../utils/AppError'
 import { auditService } from '../audit/audit.service'
 import type { AuditContext } from '../audit/audit.context'
-import type { UpdateConfigurationInput } from './configuration.schema'
+import type {
+  CreateCommitteeMemberInput,
+  UpdateCommitteeMemberInput,
+  UpdateConfigurationInput,
+} from './configuration.schema'
 
 const DEFAULT_MONTHLY_AMOUNT = '25.00'
 const DEFAULT_INITIAL_CONTRIBUTION_AMOUNT = '20.00'
@@ -58,17 +62,73 @@ export type ConfigurationDto = {
   updatedAt: string
 }
 
+const MAX_COMMITTEE_MEMBERS = 20
+
 function normalizeCommitteeMembers(value: unknown): CommitteeMember[] {
   if (!Array.isArray(value)) return []
-  return value
+  const mapped = value
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
-    .map((item) => ({
+    .map((item, index) => ({
       nombre: typeof item.nombre === 'string' ? item.nombre.trim() : '',
       cedula: typeof item.cedula === 'string' ? item.cedula.trim() : '',
       cargo: typeof item.cargo === 'string' ? item.cargo.trim() : '',
+      activo: typeof item.activo === 'boolean' ? item.activo : true,
+      orden:
+        typeof item.orden === 'number' && Number.isFinite(item.orden)
+          ? Math.max(0, Math.trunc(item.orden))
+          : index,
     }))
     .filter((item) => Boolean(item.nombre || item.cedula || item.cargo))
-    .slice(0, 4)
+    .sort((left, right) => left.orden - right.orden)
+    .slice(0, MAX_COMMITTEE_MEMBERS)
+  return mapped.map((item, index) => ({ ...item, orden: index }))
+}
+
+type CommitteeRoleKey = 'presidenta' | 'secretaria' | 'vocal'
+
+function committeeRoleForCargo(cargo: string): CommitteeRoleKey | null {
+  const normalized = cargo
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+  if (normalized.includes('president')) return 'presidenta'
+  if (normalized.includes('secretar')) return 'secretaria'
+  if (normalized.includes('vocal')) return 'vocal'
+  return null
+}
+
+/**
+ * Mantiene sincronizadas las autoridades que firman Resolución/Acta con los
+ * integrantes activos del Comité (mismo origen de datos que la votación).
+ */
+function syncAuthoritiesWithCommitteeMembers(
+  current: CreditAuthorities,
+  nextMembers: CommitteeMember[],
+  previousMembers: CommitteeMember[],
+): CreditAuthorities {
+  const next: CreditAuthorities = { ...current }
+  const activeMembers = nextMembers.filter((member) => member.activo !== false)
+  const roles: CommitteeRoleKey[] = ['presidenta', 'secretaria', 'vocal']
+
+  for (const role of roles) {
+    const match = activeMembers.find((member) => committeeRoleForCargo(member.cargo) === role)
+    const nameKey = `${role}Nombre` as const
+    const cedulaKey = `${role}Cedula` as const
+    if (match) {
+      next[nameKey] = match.nombre
+      next[cedulaKey] = match.cedula
+      continue
+    }
+    const previousMatch = previousMembers.find(
+      (member) => committeeRoleForCargo(member.cargo) === role,
+    )
+    if (previousMatch && next[nameKey].trim() === previousMatch.nombre.trim()) {
+      next[nameKey] = ''
+      next[cedulaKey] = ''
+    }
+  }
+
+  return next
 }
 
 function toDto(row: SystemConfiguration): ConfigurationDto {
@@ -255,7 +315,14 @@ class ConfigurationService {
         current.textoTerminosCondiciones = input.textoTerminosCondiciones
       }
       if (input.comiteIntegrantes !== undefined) {
-        current.comiteIntegrantes = normalizeCommitteeMembers(input.comiteIntegrantes)
+        const previousMembers = normalizeCommitteeMembers(current.comiteIntegrantes)
+        const nextMembers = normalizeCommitteeMembers(input.comiteIntegrantes)
+        current.comiteIntegrantes = nextMembers
+        current.creditoAutoridades = syncAuthoritiesWithCommitteeMembers(
+          normalizeCreditAuthorities(current.creditoAutoridades),
+          nextMembers,
+          previousMembers,
+        )
       }
       if (input.creditoGastosAdministrativos !== undefined) {
         current.creditoGastosAdministrativos = input.creditoGastosAdministrativos
@@ -324,6 +391,99 @@ class ConfigurationService {
     })
 
     return result.after
+  }
+
+  async createCommitteeMember(
+    associationId: string,
+    input: CreateCommitteeMemberInput,
+    context: AuditContext,
+  ): Promise<ConfigurationDto> {
+    const current = await this.get(associationId)
+    const nextOrder =
+      current.comiteIntegrantes.reduce(
+        (max, member) => Math.max(max, member.orden ?? 0),
+        -1,
+      ) + 1
+    const nextMembers: CommitteeMember[] = [
+      ...current.comiteIntegrantes,
+      {
+        nombre: input.nombre.trim(),
+        cedula: input.cedula.trim(),
+        cargo: input.cargo.trim(),
+        activo: input.activo,
+        orden: input.orden ?? nextOrder,
+      },
+    ]
+    return this.update(
+      associationId,
+      {
+        comiteIntegrantes: nextMembers,
+        reason: input.reason ?? 'Alta de integrante del Comité de Crédito',
+      },
+      context,
+    )
+  }
+
+  async updateCommitteeMember(
+    associationId: string,
+    index: number,
+    input: UpdateCommitteeMemberInput,
+    context: AuditContext,
+  ): Promise<ConfigurationDto> {
+    const current = await this.get(associationId)
+    const existing = current.comiteIntegrantes[index]
+    if (!existing) {
+      throw new AppError(
+        404,
+        'COMMITTEE_MEMBER_NOT_FOUND',
+        'El integrante del Comité de Crédito no existe.',
+      )
+    }
+    const nextMembers = current.comiteIntegrantes.map((member, memberIndex) =>
+      memberIndex === index
+        ? {
+            ...member,
+            nombre: input.nombre !== undefined ? input.nombre.trim() : member.nombre,
+            cedula: input.cedula !== undefined ? input.cedula.trim() : member.cedula,
+            cargo: input.cargo !== undefined ? input.cargo.trim() : member.cargo,
+            activo: input.activo !== undefined ? input.activo : (member.activo ?? true),
+            orden: input.orden !== undefined ? input.orden : (member.orden ?? memberIndex),
+          }
+        : member,
+    )
+    return this.update(
+      associationId,
+      {
+        comiteIntegrantes: nextMembers,
+        reason: input.reason ?? 'Actualización de integrante del Comité de Crédito',
+      },
+      context,
+    )
+  }
+
+  async deleteCommitteeMember(
+    associationId: string,
+    index: number,
+    context: AuditContext,
+    reason?: string,
+  ): Promise<ConfigurationDto> {
+    const current = await this.get(associationId)
+    if (!current.comiteIntegrantes[index]) {
+      throw new AppError(
+        404,
+        'COMMITTEE_MEMBER_NOT_FOUND',
+        'El integrante del Comité de Crédito no existe.',
+      )
+    }
+    const nextMembers = current.comiteIntegrantes.filter((_, memberIndex) => memberIndex !== index)
+    return this.update(
+      associationId,
+      {
+        comiteIntegrantes: nextMembers,
+        reason: reason ?? 'Eliminación de integrante del Comité de Crédito',
+      },
+      context,
+    )
   }
 }
 
