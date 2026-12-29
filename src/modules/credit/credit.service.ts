@@ -2445,6 +2445,94 @@ class CreditService {
     return map
   }
 
+  /**
+   * Documentos de checklist (cédula, planilla de luz y solicitud) por
+   * solicitud, para que las bandejas de lista incluyan los metadatos de los
+   * archivos y no solo el detalle individual.
+   */
+  private async applicationDocumentsForApplications(applicationIds: string[]) {
+    const map = new Map<
+      string,
+      Array<{
+        id: string
+        fileId: string | null
+        documentType: string
+        reviewStatus: string
+        reviewedAt: string | null
+        reference: string | null
+        notes: string | null
+        registeredBy: string | null
+        registeredByName: string | null
+        registeredAt: string | null
+        fileName: string | null
+        contentType: string | null
+      }>
+    >()
+    if (applicationIds.length === 0) return map
+
+    const rows = await AppDataSource.query<
+      Array<{
+        id: string
+        application_id: string
+        file_id: string | null
+        document_type: string
+        review_status: string
+        reviewed_at: Date | string | null
+        reference: string | null
+        notes: string | null
+        registered_by: string | null
+        registered_by_name: string | null
+        registered_at: Date | string | null
+        file_name: string | null
+        content_type: string | null
+      }>
+    >(
+      `SELECT document.id,
+              document.application_id,
+              document.file_id,
+              document.document_type,
+              document.review_status,
+              document.reviewed_at,
+              document.reference,
+              document.notes,
+              document.registered_by,
+              NULLIF(TRIM(CONCAT(person.given_names, ' ', person.family_names)), '') AS registered_by_name,
+              document.registered_at,
+              file.original_filename AS file_name,
+              file.content_type
+         FROM credit.application_documents document
+         LEFT JOIN documents.files file
+           ON file.id = document.file_id AND file.deleted_at IS NULL
+         LEFT JOIN auth.users registrar ON registrar.id = document.registered_by
+         LEFT JOIN core.persons person ON person.id = registrar.person_id
+        WHERE document.application_id = ANY($1::uuid[])
+          AND document.document_type = ANY($2::varchar[])
+        ORDER BY document.registered_at ASC, document.id ASC`,
+      [applicationIds, [...CREDIT_CHECKLIST_TYPES]],
+    )
+
+    for (const row of rows) {
+      const list = map.get(row.application_id) ?? []
+      list.push({
+        id: row.id,
+        fileId: row.file_id,
+        documentType: row.document_type,
+        reviewStatus: row.review_status,
+        reviewedAt: isoDateTime(row.reviewed_at),
+        reference: row.reference,
+        notes: row.notes,
+        registeredBy: row.registered_by,
+        registeredByName: row.registered_by_name,
+        registeredAt: isoDateTime(row.registered_at),
+        fileName: row.file_name,
+        contentType: row.content_type,
+      })
+      map.set(row.application_id, list)
+    }
+
+    return map
+  }
+
   private async signedDocumentsForApplications(applicationIds: string[]) {
     const map = new Map<
       string,
@@ -3289,9 +3377,10 @@ class CreditService {
     )
     const history = rows.filter((row) => !pendingIds.has(row.id))
     const ids = rows.map((row) => row.id)
-    const [decisions, signedDocuments] = await Promise.all([
+    const [decisions, signedDocuments, documentsByApplication] = await Promise.all([
       this.decisionsForApplications(ids),
       this.signedDocumentsForApplications(ids),
+      this.applicationDocumentsForApplications(ids),
     ])
     const tasaInteresVigente = await this.getConfiguredInterestRate(
       AppDataSource.manager,
@@ -3314,6 +3403,7 @@ class CreditService {
         ...this.applicationListItem(row),
         committeeDecision,
         signedDocument: signedDocuments.get(row.id) ?? null,
+        documents: documentsByApplication.get(row.id) ?? [],
         viability: viabilityCache.get(row.member_id) ?? null,
         tasaInteresVigente,
       }
@@ -3780,9 +3870,10 @@ class CreditService {
     )
 
     const ids = rows.map((row) => row.id)
-    const [decisions, signedDocuments] = await Promise.all([
+    const [decisions, signedDocuments, documentsByApplication] = await Promise.all([
       this.decisionsForApplications(ids),
       this.signedDocumentsForApplications(ids),
+      this.applicationDocumentsForApplications(ids),
     ])
 
     const phoneCache = new Map<string, string | null>()
@@ -3868,6 +3959,7 @@ class CreditService {
       memberPhone: phoneCache.get(row.member_id) ?? null,
       decisions: decisions.get(row.id) ?? [],
       signedDocument: signedDocuments.get(row.id) ?? null,
+      documents: documentsByApplication.get(row.id) ?? [],
       loan: loanByApplication.get(row.id) ?? null,
     })
 
