@@ -311,6 +311,12 @@ export const CREDIT_CHECKLIST_TYPES = [
 ] as const
 export type CreditChecklistType = (typeof CREDIT_CHECKLIST_TYPES)[number]
 
+/** Documentos de respaldo descargables por Comité/Gerencia/Admin. */
+export const applicationSupportDocumentTypeSchema = z.enum(['cedula', 'planilla_luz'])
+export type ApplicationSupportDocumentType = z.infer<
+  typeof applicationSupportDocumentTypeSchema
+>
+
 export const CREDIT_CHECKLIST_LABELS: Record<CreditChecklistType, string> = {
   solicitud_credito: 'Solicitud firmada',
   cedula: 'Copia de cédula',

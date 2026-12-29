@@ -439,6 +439,40 @@ creditRouter.post(
   creditController.uploadSignedDocument,
 )
 
+/**
+ * @openapi
+ * /api/v1/credit/applications/{applicationId}/documents/{documentType}:
+ *   get:
+ *     tags: [Credit]
+ *     summary: Vista previa o descarga de cédula / planilla de luz
+ *     description: |
+ *       Requiere sesión y rol autorizado (Comité de Crédito, Gerencia o
+ *       Administración). `documentType` admite `cedula` o `planilla_luz`.
+ *       Sin `?download=true` responde `Content-Disposition: inline` para vista
+ *       previa; con `?download=true` responde `attachment` para descargar el
+ *       archivo original.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: applicationId, required: true, schema: { type: string, format: uuid } }
+ *       - { in: path, name: documentType, required: true, schema: { type: string, enum: [cedula, planilla_luz] } }
+ *       - { in: query, name: download, schema: { type: string, enum: ['true', '1'] } }
+ *     responses:
+ *       200: { description: Archivo PDF o imagen }
+ *       403: { description: Permiso insuficiente }
+ *       404: { description: Documento o archivo no adjuntado }
+ */
+creditRouter.get(
+  '/applications/:applicationId/documents/:documentType',
+  authenticateJwt,
+  requireAnyPermission(
+    'loans.committee_approve',
+    'loans.presidency_approve',
+    'loans.disburse',
+    'members.manage',
+  ),
+  creditController.downloadApplicationDocument,
+)
+
 creditRouter.get(
   '/applications/:applicationId/signed-document',
   authenticateJwt,

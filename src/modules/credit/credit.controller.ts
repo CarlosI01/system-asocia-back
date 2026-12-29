@@ -9,6 +9,7 @@ import { associationIdFrom } from '../../utils/requestContext'
 import { auditContextFrom } from '../audit/audit.context'
 import {
   accrualSimulationSchema,
+  applicationSupportDocumentTypeSchema,
   committeeDecisionSchema,
   committeeReviewSchema,
   createApplicationSchema,
@@ -274,6 +275,30 @@ export const creditController = {
     )
 
     res.status(200).json({ data, traceId: req.traceId })
+  }),
+
+  downloadApplicationDocument: asyncHandler(async (req, res) => {
+    const documentType = parseCreditInput(
+      applicationSupportDocumentTypeSchema,
+      (req.params as Record<string, string | undefined>).documentType,
+    )
+    const file = await creditService.getApplicationSupportDocumentFile(
+      associationIdFrom(req),
+      idFrom(req, 'applicationId'),
+      documentType,
+    )
+    const downloadParam = req.query.download
+    const download = downloadParam === 'true' || downloadParam === '1'
+
+    res.setHeader('Content-Type', file.contentType)
+    res.setHeader('Content-Length', String(file.buffer.length))
+    res.setHeader(
+      'Content-Disposition',
+      `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+    )
+    res.setHeader('Cache-Control', 'private, no-store')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.status(200).send(file.buffer)
   }),
 
   downloadSignedDocument: asyncHandler(async (req, res) => {

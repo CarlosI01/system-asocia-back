@@ -2125,6 +2125,73 @@ class CreditService {
   }
 
   /**
+   * Sirve la cédula o planilla de luz más reciente adjunta a una solicitud.
+   * Valida pertenencia a la asociación y confina la lectura al directorio de
+   * almacenamiento de documentos de crédito (sin path traversal).
+   */
+  async getApplicationSupportDocumentFile(
+    associationId: string,
+    applicationId: string,
+    documentType: 'cedula' | 'planilla_luz',
+  ) {
+    const label = documentType === 'cedula' ? 'cédula' : 'planilla de luz'
+    const rows = await AppDataSource.query<
+      Array<{
+        object_key: string
+        original_filename: string
+        content_type: string
+      }>
+    >(
+      `SELECT file.object_key,
+              file.original_filename,
+              file.content_type
+         FROM credit.application_documents document
+         INNER JOIN documents.files file
+           ON file.id = document.file_id AND file.deleted_at IS NULL
+         INNER JOIN credit.loan_applications application
+           ON application.id = document.application_id
+         INNER JOIN core.members member
+           ON member.id = application.member_id
+        WHERE document.application_id = $1
+          AND member.association_id = $2
+          AND document.document_type = $3
+          AND document.file_id IS NOT NULL
+        ORDER BY document.registered_at DESC, document.id DESC
+        LIMIT 1`,
+      [applicationId, associationId, documentType],
+    )
+    const row = rows[0]
+    if (!row) {
+      throw new AppError(
+        404,
+        'SUPPORT_DOCUMENT_NOT_FOUND',
+        `La solicitud no tiene ${label} adjunta.`,
+      )
+    }
+
+    const root = path.resolve(CREDIT_DOCUMENT_STORAGE_ROOT)
+    const absolutePath = path.resolve(root, row.object_key)
+    if (!absolutePath.startsWith(`${root}${path.sep}`) && absolutePath !== root) {
+      throw new AppError(409, 'DOCUMENT_PATH_INVALID', 'La ruta del documento no es válida.')
+    }
+
+    try {
+      const buffer = await fs.readFile(absolutePath)
+      return {
+        buffer,
+        fileName: row.original_filename,
+        contentType: row.content_type,
+      }
+    } catch {
+      throw new AppError(
+        404,
+        'SUPPORT_DOCUMENT_FILE_NOT_FOUND',
+        `El archivo físico de la ${label} no está disponible. Vuelve a cargarlo.`,
+      )
+    }
+  }
+
+  /**
    * Descarga el último documento firmado adjunto a la solicitud. Si se indica
    * `documentType`, devuelve ese documento específico (Resolución, Pagaré o
    * Acta); sin tipo devuelve el más reciente de cualquier tipo firmado.
